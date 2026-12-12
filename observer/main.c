@@ -585,13 +585,16 @@ static int emit_round(struct observer *obs, long long interval_ms)
 	err = read_syscall_nrs(obs, epoch);
 	if (err)
 		return err;
+	/* Read culprits before sched: kernel writes sched before culprits, so
+	 * reading in reverse order prevents culprit totals exceeding delay_ns.
+	 */
+	err = read_culprits(obs);
+	if (err)
+		return err;
 	err = read_sched(obs);
 	if (err)
 		return err;
 	read_inflight(obs);
-	err = read_culprits(obs);
-	if (err)
-		return err;
 	if (obs->msg_enabled) {
 		err = read_msg_stats(obs, epoch);
 		if (err)
