@@ -327,8 +327,7 @@ static __always_inline void sched_event(struct task_struct *p, __u32 ev,
 /* ---- wait culprits (D2.3) ---- */
 
 static __always_inline void emit_slow_wait(struct task_struct *p, __u64 wait,
-					   const struct cpu_slices *h,
-					   const struct culprit_charge *best)
+					   __u32 culprit, const char *comm)
 {
 	struct observer_event *e;
 
@@ -344,10 +343,65 @@ static __always_inline void emit_slow_wait(struct task_struct *p, __u64 wait,
 	e->tid = p->pid;
 	e->cpu = bpf_get_smp_processor_id();
 	e->wait_ns = wait;
+	e->culprit = culprit;
 	e->pad = 0;
-	e->culprit = best->tgid;
-	culprit_copy_comm(e->comm, h->s[best->slot & (CULPRIT_HIST - 1)].comm);
+	culprit_copy_comm(e->comm, comm);
 	bpf_ringbuf_submit(e, 0);
+}
+
+/* State of one charge_wait(), shared with its bpf_loop() callback. */
+struct charge_ctx {
+	__u64 ws, we;  /* the wait */
+	__u64 best_ns; /* biggest single charge so far (0: none) */
+	__u32 tgid;    /* the waiting target */
+	__u32 best_tgid;
+	__s32 best; /* its slot, -1: none */
+	__u32 pad;
+};
+
+/* bpf_loop() body: charge history slot i of this CPU. Checked once by the
+ * verifier, whatever the number of slots.
+ */
+static long charge_slot(__u64 i, void *data)
+{
+	struct charge_ctx *x = data;
+	struct culprit_stats *v;
+	struct cpu_slices *h;
+	struct cpu_slice *s;
+	struct culprit_key k;
+	__u32 zero = 0;
+	__u64 ns;
+
+	h = bpf_map_lookup_elem(&cpu_slices, &zero);
+	if (!h)
+		return 1;
+	s = &h->s[i & (CULPRIT_HIST - 1)];
+	ns = culprit_slot_charge(s, x->ws, x->we);
+	if (!ns)
+		return 0;
+
+	k.tgid = x->tgid;
+	k.culprit = s->tgid;
+	v = bpf_map_lookup_elem(&culprits, &k);
+	if (!v) {
+		struct culprit_stats fresh = {};
+
+		bpf_map_update_elem(&culprits, &k, &fresh, BPF_NOEXIST);
+		v = bpf_map_lookup_elem(&culprits, &k);
+	}
+	if (v) {
+		v->wait_ns += ns;
+		v->waits++;
+		culprit_copy_comm(v->comm, s->comm);
+	} else {
+		__sync_fetch_and_add(&culprits_dropped, 1);
+	}
+	if (culprit_beats(ns, s->tgid, x->best_ns, x->best_tgid)) {
+		x->best_ns = ns;
+		x->best_tgid = s->tgid;
+		x->best = i & (CULPRIT_HIST - 1);
+	}
+	return 0;
 }
 
 /* Target thread p waited on this CPU from ws to we: charge whoever held it. */
@@ -355,37 +409,19 @@ static __always_inline void charge_wait(struct task_struct *p,
 					const struct cpu_slices *h, __u64 ws,
 					__u64 we)
 {
-	struct culprit_charge c[CULPRIT_HIST] = {};
+	struct charge_ctx x = {
+		.ws = ws,
+		.we = we,
+		.tgid = p->tgid,
+		.best = -1,
+	};
 	__u64 limit = slow_wait_ns;
-	int i, n, best;
 
-	n = culprit_split(h, ws, we, c);
-	for (i = 0; i < n && i < CULPRIT_HIST; i++) {
-		struct culprit_key k = {.tgid = p->tgid, .culprit = c[i].tgid};
-		struct culprit_stats *v;
-
-		v = bpf_map_lookup_elem(&culprits, &k);
-		if (!v) {
-			struct culprit_stats zero = {};
-
-			bpf_map_update_elem(&culprits, &k, &zero, BPF_NOEXIST);
-			v = bpf_map_lookup_elem(&culprits, &k);
-			if (!v) {
-				__sync_fetch_and_add(&culprits_dropped, 1);
-				continue;
-			}
-		}
-		v->wait_ns += c[i].ns;
-		v->waits++;
-		culprit_copy_comm(v->comm,
-				  h->s[c[i].slot & (CULPRIT_HIST - 1)].comm);
-	}
+	bpf_loop(CULPRIT_HIST, charge_slot, &x, 0);
 	/* contract C1: a slow_wait names its culprit, so none without one */
-	if (limit && we - ws > limit) {
-		best = culprit_biggest(c, n);
-		if (best >= 0 && best < CULPRIT_HIST)
-			emit_slow_wait(p, we - ws, h, &c[best]);
-	}
+	if (limit && we - ws > limit && x.best >= 0)
+		emit_slow_wait(p, we - ws, x.best_tgid,
+			       h->s[x.best & (CULPRIT_HIST - 1)].comm);
 }
 
 SEC("tp_btf/sched_switch")

@@ -97,7 +97,30 @@ static __always_inline __u64 culprit_overlap(const struct cpu_slice *s,
 	return b - a;
 }
 
+/* What slice s is charged for the wait [ws, we]: 0 if idle or no overlap. */
+static __always_inline __u64 culprit_slot_charge(const struct cpu_slice *s,
+						 __u64 ws, __u64 we)
+{
+	if (!s->tgid)
+		return 0;
+	return culprit_overlap(s, ws, we);
+}
+
 /*
+ * Does a charge of ns to tgid beat the best one so far (best_ns 0: none
+ * yet)? Bigger wins; ties go to the lower tgid.
+ */
+static __always_inline int culprit_beats(__u64 ns, __u32 tgid, __u64 best_ns,
+					 __u32 best_tgid)
+{
+	return ns > best_ns || (ns == best_ns && tgid < best_tgid);
+}
+
+/*
+ * The BPF program can't run this loop as is (the verifier would explore
+ * too many paths): it runs culprit_slot_charge() per slot in a bpf_loop()
+ * callback instead. Same per-slot code, so these tests cover it.
+ *
  * Split the wait [ws, we] over the CPU's slices: one charge per slice that
  * overlaps it, idle skipped. A process with several slices gets several
  * charges (the caller adds them up). out has room for CULPRIT_HIST.
@@ -110,11 +133,8 @@ static __always_inline int culprit_split(const struct cpu_slices *h, __u64 ws,
 
 	for (i = 0; i < CULPRIT_HIST; i++) {
 		const struct cpu_slice *s = &h->s[i];
-		__u64 ns;
+		__u64 ns = culprit_slot_charge(s, ws, we);
 
-		if (!s->tgid)
-			continue;
-		ns = culprit_overlap(s, ws, we);
 		if (!ns || n >= CULPRIT_HIST)
 			continue;
 		out[n].tgid = s->tgid;
@@ -135,8 +155,8 @@ static __always_inline int culprit_biggest(const struct culprit_charge *c,
 	int i, best = -1;
 
 	for (i = 0; i < n && i < CULPRIT_HIST; i++) {
-		if (best < 0 || c[i].ns > c[best].ns ||
-		    (c[i].ns == c[best].ns && c[i].tgid < c[best].tgid))
+		if (best < 0 ||
+		    culprit_beats(c[i].ns, c[i].tgid, c[best].ns, c[best].tgid))
 			best = i;
 	}
 	return best;
