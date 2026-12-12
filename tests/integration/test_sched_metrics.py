@@ -96,9 +96,14 @@ class SchedMetricsTest(unittest.TestCase):
             self.assertAlmostEqual(per_s(s, "runnable_delay_ms"), 500, delta=100, msg=s)
             self.assertGreater(s["involuntary_switches"], 0, s)
 
-    def test_sleep_100_per_s_is_100_voluntary_switches(self):
+    def test_sleep_100_per_s_blocks_once_per_nanosleep(self):
+        # Each "sleep" op is a nanosleep, then the pacing nanosleep: two
+        # blocking calls per op, so 200 voluntary switches per second.
         for s in self.gen("--kind", "sleep", "--rate", 100):
-            self.assertAlmostEqual(per_s(s, "voluntary_switches"), 100, delta=10, msg=s)
+            self.assertAlmostEqual(per_s(s, "voluntary_switches"), 200, delta=20, msg=s)
+            sleeps = next(e["count"] for e in s["syscalls_top"]
+                          if e["name"] == "clock_nanosleep")
+            self.assertAlmostEqual(s["voluntary_switches"], sleeps, delta=0.1 * sleeps, msg=s)
             self.assertGreater(s["off_cpu_blocked_ms"], 500, s)  # mostly asleep
             self.assertLess(s["cpu_percent"], 20, s)
 
