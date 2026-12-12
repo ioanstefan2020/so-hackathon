@@ -269,7 +269,47 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 - **Limits:** `claude.py` falls back to templates whenever `anthropic` is missing, `ANTHROPIC_API_KEY` is unset, timeout (5 s) / API error occurs, or any safety check (length, jargon, ungrounded numbers, new process identifiers) fails.
 - **Tests:** `tools/test.sh tests/py/test_narrator.py` (no root).
 
-## channels: terminal + push (I4.2): ⬜
+## channels: terminal + push (I4.2): ✅
+- **What:** Output channels for Contract C3 messages (`pitwall/channels/`): boxed, colour-by-severity terminal cards (`terminal.py`, auto-disabling ANSI on non-TTY or `NO_COLOR`) and ntfy phone/smartwatch push notifications with interactive `http` action buttons + reply stream (`ntfy.py`).
+- **Run / API:**
+  - CLI setup & watch:
+    ```bash
+    python3 -m pitwall setup-push                # generates/reuses random topic in ~/.config/pitwall/push.json
+    python3 -m pitwall watch --push --stdin      # uses saved topic (or --push TOPIC, --ntfy-server URL)
+    ```
+  - Python API:
+    ```python
+    from pitwall.channels import render_card, write_card, NtfyChannel, generate_topic, load_or_create_topic
+    print(render_card(c3_msg))                   # boxed card; plain text when not a TTY or NO_COLOR=1
+    ch = NtfyChannel(topic, server="https://ntfy.sh", timeout=5.0)
+    ok = ch.send(c3_msg)                         # False + warning log on failure; never raises
+    for action, finding_id in ch.listen_replies():
+        ...                                      # yields ("apply", "cpu_contention:4242:...")
+    ```
+- **Phone & smartwatch setup:**
+  1. Run `python3 -m pitwall setup-push` (prints a QR-able URL `https://ntfy.sh/pitwall-...`, plus a terminal QR code if `qrencode` is installed).
+  2. Install the **ntfy** app on iOS or Android and subscribe to the printed URL/topic.
+  3. Enable notifications for the ntfy app in your smartwatch companion app (Apple Watch / Wear OS / Garmin) so alerts buzz your wrist with the **Fix it**, **Why?**, and **Snooze 1h** buttons.
+- **Privacy & self-hosting for real firms:**
+  - Only the C3 message text (`Title`, `body`, `Priority`, `Tags`, `Actions`) is sent — never hostnames, usernames, or file paths.
+  - Real trading firms can self-host ntfy inside their own network (`docker run -p 8080:80 binwiederhier/ntfy serve`) and point Pitwall to it via `PITWALL_NTFY_SERVER=http://ntfy.internal:8080` or `--ntfy-server` / `--server`.
+- **Input:** Contract C3 message dict (`v`, `finding_id`, `audience`, `title`, `body`, `actions`, `severity`).
+- **Output:**
+  - Terminal card (real output, `NO_COLOR`):
+    ```text
+    ┌─ WARN ───────────────────────────────────────────────────────────────┐
+    │ Your price feed is 310 ms behind                                     │
+    ├──────────────────────────────────────────────────────────────────────┤
+    │ `backup-job` is sharing its CPU. Traders saw stale prices 4% of the  │
+    │ time (about $1,260/hour).                                            │
+    │                                                                      │
+    │ Actions: [Fix it]  [Why?]  [Snooze 1h]                               │
+    └──────────────────────────────────────────────────────────────────────┘
+    ```
+  - ntfy HTTP `POST <server>/<topic>`: plain UTF-8 body, headers `Title`, `Priority` (`info=3`, `warn=4`, `critical=5`), `Tags`, and `Actions` (`http, <label>, <server>/<topic>-reply, method=POST, body=<action>:<finding_id>` separated by `; `).
+  - `listen_replies()` streams `GET <server>/<topic>-reply/json` (NDJSON), skips `open`/`keepalive`/malformed lines, and yields `(action, finding_id)` tuples.
+- **Limits:** Network timeout is 5 s; `send()` returns `False` on failure so an offline venue or blocked Wi-Fi never interrupts terminal or web output. `watch --push` sends outbound alerts today; the live reply-to-fixer loop is wired in `I5.3` once `D4.1`/`D4.2` land.
+- **Tests:** `tools/test.sh tests/py/test_channels.py` (no root; uses in-thread `http.server`).
 
 ## status page (I4.3): ⬜
 
