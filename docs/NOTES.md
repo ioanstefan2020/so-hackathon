@@ -17,3 +17,4 @@ Quick add: `tools/agent-sync.sh note "text"` (goes to the Log at the end).
 - 2026-12-12 Python is stdlib-only (the optional `anthropic` SDK only in the narrator).
 
 ## Log
+- 2026-12-12 11:57 (david): david: tools/test.sh --integration now builds via the user's login shell (sudo's secure_path hid ~/.local/bin/bazel). Plain 'sudo tools/test.sh --integration' works again.
