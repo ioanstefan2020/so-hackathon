@@ -1,0 +1,3 @@
+{"v":1,"timestamp":1797072630,"ts_ms":1797072630186,"event":"observer_start","pid":533551,"targets":[533551],"interval_ms":1000,"kernel":"7.3.6-arch1-1"}
+{"v":1,"timestamp":1797072631,"ts_ms":1797072631186,"event":"sample","pid":533551,"interval_ms":1000,"syscall_count":0,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[0,0,0,0,0],"syscalls_top":[],"cpu_time_ms":0,"cpu_percent":0.0,"context_switches":0,"voluntary_switches":0,"involuntary_switches":0,"runnable_delay_ms":0.000,"runnable_delay_histogram_us":[0,0,0,0,0],"off_cpu_blocked_ms":0.000,"off_cpu_runnable_ms":0.000,"cpu_migrations":0}
+{"v":1,"timestamp":1797072631,"ts_ms":1797072631186,"event":"target_exit","pid":533551}

@@ -4,16 +4,26 @@
 
 This report summarizes the kernel-level behaviour of the three benchmark workloads (`market-data`, `cpu-intensive`, `io-intensive`) across all three IPC mechanisms (`shm`, `unix`, `net`), plus our paced `feed/` workload and bonus Pitwall capabilities.
 
-> **Status:** Skeleton created in I2.2. Run `sudo tools/run-all.sh` and `sudo tools/run-feed.sh <ipc>` to collect `results/*.json`, then populate the tables below with `python3 tools/summarize_results.py results/*.json` and complete explanations in D5.1.
-
 ---
 
 ## 1. Which IPC mechanism makes the most system calls? Why?
 
 ### Data
 
-<!-- Generated via: python3 tools/summarize_results.py results/*.json -->
-_Pending `results/*.json` collection._
+Generated via `python3 tools/summarize_results.py results/*.json`:
+
+### IPC comparison by workload (syscalls/s)
+
+| workload | role | shm | unix | net |
+| --- | --- | --- | --- | --- |
+| cpu-intensive | consumer | 0.0 | 1.7 | 1918.6 |
+| cpu-intensive | producer | 0.0 | 0.0 | 2346.8 |
+| feed | consumer | 2024.4 | 1033.5 | 1033.7 |
+| feed | producer | 2027.3 | 2019.3 | 2019.0 |
+| io-intensive | consumer | 420.0 | 435.1 | 454.8 |
+| io-intensive | producer | 275.4 | 144.5 | 0.0 |
+| market-data | consumer | – | – | – |
+| market-data | producer | – | – | – |
 
 ### Explanation
 
@@ -25,7 +35,16 @@ _TODO (D5.1)._
 
 ### Data
 
-_Pending `results/*.json` collection._
+From the paced `feed` and `cpu-intensive` runs (`python3 tools/summarize_results.py results/*.json`):
+
+| file | samples | syscalls/s | errors/s | <10µs % | <100µs % | <1ms % | <10ms % | ≥10ms % | cpu % | runnable ms |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| cpu-intensive-net-consumer.json | 5 | 1918.6 | 0.0 | 99.9 | 0.1 | 0.0 | 0.0 | 0.0 | 98.3 | 0.07 |
+| cpu-intensive-shm-consumer.json | 43 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 99.7 | 1.66 |
+| cpu-intensive-unix-consumer.json | 9 | 1.7 | 0.1 | 40.0 | 60.0 | 0.0 | 0.0 | 0.0 | 53.8 | 0.04 |
+| feed-net-consumer.json | 6 | 1033.7 | 1.2 | 3.1 | 0.2 | 69.7 | 27.0 | 0.0 | 2.1 | 3.72 |
+| feed-shm-consumer.json | 6 | 2024.4 | 1.2 | 50.7 | 0.1 | 44.8 | 4.3 | 0.0 | 0.9 | 2.70 |
+| feed-unix-consumer.json | 6 | 1033.5 | 1.2 | 3.3 | 0.2 | 77.6 | 18.9 | 0.0 | 1.2 | 4.85 |
 
 ### Explanation
 
@@ -37,7 +56,34 @@ _TODO (D5.1)._
 
 ### Data
 
-_Pending `results/*.json` collection._
+Full per-file summary (`python3 tools/summarize_results.py results/*.json`):
+
+| file | samples | syscalls/s | errors/s | <10µs % | <100µs % | <1ms % | <10ms % | ≥10ms % | cpu % | runnable ms |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| cpu-intensive-net-consumer.json | 5 | 1918.6 | 0.0 | 99.9 | 0.1 | 0.0 | 0.0 | 0.0 | 98.3 | 0.07 |
+| cpu-intensive-net-producer.json | 4 | 2346.8 | 0.0 | 99.9 | 0.1 | 0.0 | 0.0 | 0.0 | 98.2 | 0.26 |
+| cpu-intensive-shm-consumer.json | 43 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 99.7 | 1.66 |
+| cpu-intensive-shm-producer.json | 38 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 100.0 | 0.13 |
+| cpu-intensive-unix-consumer.json | 9 | 1.7 | 0.1 | 40.0 | 60.0 | 0.0 | 0.0 | 0.0 | 53.8 | 0.04 |
+| cpu-intensive-unix-producer.json | 4 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 99.3 | 0.28 |
+| feed-net-consumer.json | 6 | 1033.7 | 1.2 | 3.1 | 0.2 | 69.7 | 27.0 | 0.0 | 2.1 | 3.72 |
+| feed-net-producer.json | 6 | 2019.0 | 1.0 | 42.5 | 8.2 | 48.7 | 0.5 | 0.0 | 1.8 | 2.42 |
+| feed-shm-consumer.json | 6 | 2024.4 | 1.2 | 50.7 | 0.1 | 44.8 | 4.3 | 0.0 | 0.9 | 2.70 |
+| feed-shm-producer.json | 6 | 2027.3 | 1.3 | 50.6 | 0.1 | 47.7 | 1.6 | 0.0 | 0.9 | 2.32 |
+| feed-unix-consumer.json | 6 | 1033.5 | 1.2 | 3.3 | 0.2 | 77.6 | 18.9 | 0.0 | 1.2 | 4.85 |
+| feed-unix-producer.json | 6 | 2019.3 | 1.2 | 49.5 | 1.3 | 47.9 | 1.3 | 0.0 | 1.0 | 2.41 |
+| io-intensive-net-consumer.json | 66 | 454.8 | 0.0 | 35.1 | 31.4 | 0.2 | 32.9 | 0.4 | 1.3 | 2.15 |
+| io-intensive-net-producer.json | 1 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.00 |
+| io-intensive-shm-consumer.json | 71 | 420.0 | 0.0 | 33.9 | 32.6 | 0.2 | 32.1 | 1.1 | 1.3 | 2.02 |
+| io-intensive-shm-producer.json | 72 | 275.4 | 0.0 | 49.6 | 0.6 | 0.0 | 47.8 | 2.0 | 0.3 | 0.85 |
+| io-intensive-unix-consumer.json | 69 | 435.1 | 0.0 | 32.8 | 33.8 | 0.1 | 32.6 | 0.6 | 1.2 | 1.76 |
+| io-intensive-unix-producer.json | 68 | 144.5 | 0.0 | 99.1 | 0.4 | 0.0 | 0.0 | 0.5 | 0.1 | 0.01 |
+| market-data-net-consumer.json | 0 (no samples) | – | – | – | – | – | – | – | – | – |
+| market-data-net-producer.json | 0 (no samples) | – | – | – | – | – | – | – | – | – |
+| market-data-shm-consumer.json | 0 (no samples) | – | – | – | – | – | – | – | – | – |
+| market-data-shm-producer.json | 0 (no samples) | – | – | – | – | – | – | – | – | – |
+| market-data-unix-consumer.json | 0 (no samples) | – | – | – | – | – | – | – | – | – |
+| market-data-unix-producer.json | 0 (no samples) | – | – | – | – | – | – | – | – | – |
 
 ### Explanation
 
