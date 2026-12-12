@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pitwall Status</title>
+  <style>
+    :root {
+      --bg-a: #07261c;
+      --bg-b: #0d402f;
+      --fg: #ecfdf5;
+      --muted: rgba(236, 253, 245, 0.74);
+      --accent: #34d399;
+      --accent-ink: #042117;
+      --surface: rgba(255, 255, 255, 0.08);
+      --border: rgba(255, 255, 255, 0.16);
+    }
+
+    body[data-status="all_clear"] {
+      --bg-a: #07261c;
+      --bg-b: #0d402f;
+      --fg: #ecfdf5;
+      --muted: rgba(236, 253, 245, 0.74);
+      --accent: #34d399;
+      --accent-ink: #042117;
+    }
+
+    body[data-status="slowing_down"] {
+      --bg-a: #3f1804;
+      --bg-b: #6e2a07;
+      --fg: #fffbeb;
+      --muted: rgba(255, 251, 235, 0.8);
+      --accent: #fbbf24;
+      --accent-ink: #2a1002;
+    }
+
+    body[data-status="slowing_down"][data-severity="critical"] {
+      --bg-a: #3b0712;
+      --bg-b: #690c20;
+      --fg: #fff1f2;
+      --muted: rgba(255, 241, 242, 0.8);
+      --accent: #fb7185;
+      --accent-ink: #2b030c;
+    }
+
+    body[data-status="fixing"] {
+      --bg-a: #0f1f4b;
+      --bg-b: #1d3988;
+      --fg: #eff6ff;
+      --muted: rgba(239, 246, 255, 0.78);
+      --accent: #60a5fa;
+      --accent-ink: #091536;
+    }
+
+    body[data-status="fixed"] {
+      --bg-a: #043929;
+      --bg-b: #085b43;
+      --fg: #ecfdf5;
+      --muted: rgba(236, 253, 245, 0.8);
+      --accent: #6ee7b7;
+      --accent-ink: #03261b;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      min-height: 100%;
+    }
+
+    body {
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: var(--fg);
+      background: radial-gradient(120% 100% at 15% 10%, var(--bg-b) 0%, var(--bg-a) 72%);
+      transition: background 0.45s ease, color 0.3s ease;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: clamp(1.25rem, 4vw, 3.5rem);
+    }
+
+    main#app {
+      width: min(1040px, 100%);
+      display: flex;
+      flex-direction: column;
+      gap: clamp(1.25rem, 3vw, 2.25rem);
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      font-size: clamp(0.9rem, 1.3vw, 1.05rem);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.6rem;
+    }
+
+    .dot {
+      width: 0.65rem;
+      height: 0.65rem;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.08);
+    }
+
+    .status-word {
+      margin: 0;
+      font-size: clamp(3.4rem, 9vw, 7.2rem);
+      font-weight: 850;
+      line-height: 0.98;
+      letter-spacing: -0.035em;
+      color: var(--fg);
+    }
+
+    .message-card {
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+      max-width: 58ch;
+    }
+
+    .message-title {
+      margin: 0;
+      font-size: clamp(1.55rem, 3.2vw, 2.55rem);
+      font-weight: 700;
+      line-height: 1.18;
+      letter-spacing: -0.015em;
+    }
+
+    .message-body {
+      margin: 0;
+      font-size: clamp(1.15rem, 2vw, 1.65rem);
+      line-height: 1.42;
+      color: var(--muted);
+    }
+
+    .message-body code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.92em;
+      padding: 0.08em 0.35em;
+      border-radius: 0.35rem;
+      background: var(--surface);
+      color: var(--fg);
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.85rem;
+    }
+
+    button.btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--fg);
+      border-radius: 999px;
+      padding: 0.9rem 1.85rem;
+      font-size: clamp(1.05rem, 1.6vw, 1.35rem);
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform 0.12s ease, opacity 0.15s ease, background 0.2s ease;
+    }
+
+    button.btn:hover:not(:disabled) {
+      transform: translateY(-1px);
+      background: rgba(255, 255, 255, 0.15);
+    }
+
+    button.btn.primary {
+      background: var(--accent);
+      color: var(--accent-ink);
+      border-color: transparent;
+    }
+
+    button.btn.primary:hover:not(:disabled) {
+      opacity: 0.92;
+      background: var(--accent);
+    }
+
+    button.btn:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+
+    .why-box {
+      padding: 1rem 1.25rem;
+      border-radius: 0.9rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: clamp(0.98rem, 1.45vw, 1.2rem);
+      line-height: 1.45;
+      color: var(--fg);
+    }
+
+    .spark-panel {
+      background: rgba(0, 0, 0, 0.2);
+      border: 1px solid var(--border);
+      border-radius: 1.15rem;
+      padding: 1rem 1.25rem 0.85rem;
+    }
+
+    .spark-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 1rem;
+      margin-bottom: 0.5rem;
+    }
+
+    .spark-label {
+      font-size: clamp(0.88rem, 1.2vw, 1.05rem);
+      color: var(--muted);
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+
+    .spark-value {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: clamp(1.35rem, 2.5vw, 2rem);
+      font-weight: 750;
+      color: var(--accent);
+    }
+
+    svg#sparkline {
+      display: block;
+      width: 100%;
+      height: clamp(92px, 14vh, 148px);
+      overflow: visible;
+    }
+
+    .spark-footer {
+      display: flex;
+      justify-content: space-between;
+      margin-top: 0.35rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    .hidden {
+      display: none;
+    }
+  </style>
+</head>
+<body data-status="all_clear" data-severity="info">
+  <main id="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="dot" aria-hidden="true"></span>
+        <span>Pitwall Race Engineer</span>
+      </div>
+      <div id="conn-state">Live</div>
+    </header>
+
+    <h1 id="status-word" class="status-word">All clear</h1>
+
+    <section class="message-card" aria-live="polite">
+      <h2 id="msg-title" class="message-title">Feed running smoothly.</h2>
+      <p id="msg-body" class="message-body">Watching kernel latency and CPU contention in real time.</p>
+    </section>
+
+    <div id="actions" class="actions"></div>
+
+    <div id="why-box" class="why-box hidden"></div>
+
+    <section class="spark-panel" aria-label="Latency over the last two minutes">
+      <div class="spark-header">
+        <span id="spark-label" class="spark-label">Latency · last 2 min</span>
+        <span id="spark-value" class="spark-value">--</span>
+      </div>
+      <svg id="sparkline" viewBox="0 0 800 140" preserveAspectRatio="none">
+        <defs>
+          <linearGradient id="spark-fill-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="currentColor" stop-opacity="0.32"></stop>
+            <stop offset="100%" stop-color="currentColor" stop-opacity="0.0"></stop>
+          </linearGradient>
+        </defs>
+        <line x1="0" y1="126" x2="800" y2="126" stroke="rgba(255,255,255,0.14)" stroke-width="1"></line>
+        <path id="spark-area" fill="url(#spark-fill-grad)" d=""></path>
+        <polyline id="spark-line" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" points=""></polyline>
+        <circle id="spark-dot" cx="-20" cy="-20" r="6" fill="currentColor" class="hidden"></circle>
+      </svg>
+      <div class="spark-footer">
+        <span id="spark-min">min --</span>
+        <span id="spark-max">peak --</span>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      const bodyEl = document.body;
+      const statusEl = document.getElementById("status-word");
+      const titleEl = document.getElementById("msg-title");
+      const msgBodyEl = document.getElementById("msg-body");
+      const actionsEl = document.getElementById("actions");
+      const whyEl = document.getElementById("why-box");
+      const connEl = document.getElementById("conn-state");
+      const sparkLabelEl = document.getElementById("spark-label");
+      const sparkValueEl = document.getElementById("spark-value");
+      const sparkMinEl = document.getElementById("spark-min");
+      const sparkMaxEl = document.getElementById("spark-max");
+      const sparkSvg = document.getElementById("sparkline");
+      const sparkLine = document.getElementById("spark-line");
+      const sparkArea = document.getElementById("spark-area");
+      const sparkDot = document.getElementById("spark-dot");
+
+      let showWhy = false;
+      let latestState = null;
+
+      function fmtMs(val) {
+        if (val == null || Number.isNaN(val)) return "--";
+        if (val > 0 && val < 0.01) return `${Math.round(val * 1000)} µs`;
+        if (val >= 1000) return `${(val / 1000).toFixed(2)} s`;
+        if (val >= 10) return `${Math.round(val)} ms`;
+        return `${val.toFixed(2)} ms`;
+      }
+
+      function renderInlineCode(parent, text) {
+        parent.textContent = "";
+        const parts = String(text || "").split("`");
+        parts.forEach((part, idx) => {
+          if (!part) return;
+          if (idx % 2 === 1) {
+            const code = document.createElement("code");
+            code.textContent = part;
+            parent.appendChild(code);
+          } else {
+            parent.appendChild(document.createTextNode(part));
+          }
+        });
+      }
+
+      function renderSparkline(points, metricLabel) {
+        sparkLabelEl.textContent = `${metricLabel || "Latency"} · last 2 min`;
+        sparkSvg.style.color = getComputedStyle(bodyEl).getPropertyValue("--accent").trim();
+        if (!Array.isArray(points) || points.length === 0) {
+          sparkValueEl.textContent = "--";
+          sparkMinEl.textContent = "min --";
+          sparkMaxEl.textContent = "peak --";
+          sparkLine.setAttribute("points", "");
+          sparkArea.setAttribute("d", "");
+          sparkDot.classList.add("hidden");
+          return;
+        }
+
+        const vals = points.map((p) => Number(p.value_ms) || 0);
+        const minV = Math.min(...vals);
+        const maxV = Math.max(...vals);
+        const latest = vals[vals.length - 1];
+        sparkValueEl.textContent = fmtMs(latest);
+        sparkMinEl.textContent = `min ${fmtMs(minV)}`;
+        sparkMaxEl.textContent = `peak ${fmtMs(maxV)}`;
+
+        const W = 800;
+        const topPad = 14;
+        const botY = 126;
+        const spanY = botY - topPad;
+        const ceil = Math.max(maxV * 1.15, 0.1);
+        const floor = 0;
+
+        const coords = vals.map((v, i) => {
+          const x = vals.length === 1 ? W : (i / (vals.length - 1)) * W;
+          const norm = Math.max(0, Math.min(1, (v - floor) / (ceil - floor)));
+          const y = botY - norm * spanY;
+          return [Math.round(x * 10) / 10, Math.round(y * 10) / 10];
+        });
+
+        const ptsAttr = coords.map(([x, y]) => `${x},${y}`).join(" ");
+        sparkLine.setAttribute("points", ptsAttr);
+
+        const [firstX] = coords[0];
+        const [lastX, lastY] = coords[coords.length - 1];
+        const areaD = `M ${firstX},${botY} L ${coords.map(([x, y]) => `${x},${y}`).join(" L ")} L ${lastX},${botY} Z`;
+        sparkArea.setAttribute("d", areaD);
+        sparkDot.setAttribute("cx", String(lastX));
+        sparkDot.setAttribute("cy", String(lastY));
+        sparkDot.classList.remove("hidden");
+      }
+
+      async function sendAction(action, findingId) {
+        const buttons = actionsEl.querySelectorAll("button");
+        buttons.forEach((b) => { b.disabled = true; });
+        try {
+          const res = await fetch("/action", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action, finding_id: findingId }),
+          });
+          if (action === "why") {
+            showWhy = true;
+            if (latestState && latestState.why) {
+              whyEl.textContent = latestState.why;
+              whyEl.classList.remove("hidden");
+            }
+          }
+          if (!res.ok) {
+            buttons.forEach((b) => { b.disabled = false; });
+          }
+        } catch (_err) {
+          buttons.forEach((b) => { b.disabled = false; });
+        }
+      }
+
+      function renderState(state) {
+        latestState = state;
+        const status = state.status || "all_clear";
+        const msg = state.message || null;
+        const severity = (msg && msg.severity) ? msg.severity : "info";
+
+        bodyEl.dataset.status = status;
+        bodyEl.dataset.severity = severity;
+        statusEl.textContent = state.status_label || "All clear";
+
+        if (msg) {
+          titleEl.textContent = msg.title || "";
+          renderInlineCode(msgBodyEl, msg.body || "");
+        } else {
+          showWhy = false;
+          titleEl.textContent = "Feed running smoothly.";
+          msgBodyEl.textContent = "Watching kernel latency and CPU contention in real time.";
+        }
+
+        actionsEl.textContent = "";
+        if (msg && Array.isArray(msg.actions) && status !== "fixing") {
+          msg.actions.forEach((item, idx) => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            const isPrimary = idx === 0 && (item.action === "apply" || item.action === "undo");
+            btn.className = isPrimary ? "btn primary" : "btn";
+            btn.textContent = item.label || item.action;
+            btn.addEventListener("click", () => sendAction(item.action, msg.finding_id));
+            actionsEl.appendChild(btn);
+          });
+        }
+
+        if (showWhy && state.why) {
+          whyEl.textContent = state.why;
+          whyEl.classList.remove("hidden");
+        } else {
+          whyEl.classList.add("hidden");
+        }
+
+        renderSparkline(state.latency_ms || [], state.metric_label);
+      }
+
+      const es = new EventSource("/events");
+      es.onopen = () => { connEl.textContent = "Live"; };
+      es.onerror = () => { connEl.textContent = "Reconnecting…"; };
+      es.onmessage = (ev) => {
+        try {
+          const state = JSON.parse(ev.data);
+          renderState(state);
+        } catch (_err) {}
+      };
+    })();
+  </script>
+</body>
+</html>

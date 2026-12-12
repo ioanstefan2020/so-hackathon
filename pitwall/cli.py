@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 from pitwall.channels.ntfy import (
     DEFAULT_SERVER,
@@ -19,8 +20,10 @@ from pitwall.channels.ntfy import (
 )
 from pitwall.channels.terminal import write_card
 from pitwall.engine import Engine, EngineContext, diagnose_file, findings_to_dicts
-from pitwall.narrator import narrate
+from pitwall.model import Sample
+from pitwall.narrator import explain_why, narrate
 from pitwall.reader import ReaderStats, iter_records, read_observer
+from pitwall.web import StatusServer
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -50,6 +53,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "--ntfy-server",
         default=os.environ.get("PITWALL_NTFY_SERVER", DEFAULT_SERVER),
         help="ntfy server URL (default: https://ntfy.sh)",
+    )
+    watch.add_argument(
+        "--web",
+        type=int,
+        default=None,
+        metavar="PORT",
+        help="serve projector status page on http://127.0.0.1:PORT",
     )
     watch.add_argument("cmd", nargs=argparse.REMAINDER, help="optional '-- CMD...' to launch")
 
@@ -124,40 +134,68 @@ def _make_push_channel(args: argparse.Namespace) -> NtfyChannel | None:
     return NtfyChannel(topic, server=args.ntfy_server)
 
 
-def _emit_finding(finding, audience: str, push: NtfyChannel | None) -> None:
+def _record_web_sample(web: StatusServer | None, rec: Any) -> None:
+    if web is None or not isinstance(rec, Sample):
+        return
+    if rec.msg is not None and isinstance(rec.msg.get("p99_us"), (int, float)):
+        web.store.record_latency(
+            rec.ts_ms, float(rec.msg["p99_us"]) / 1000.0, metric_label="msg p99"
+        )
+    elif rec.runnable_delay_ms is not None:
+        web.store.record_latency(
+            rec.ts_ms, float(rec.runnable_delay_ms), metric_label="CPU wait"
+        )
+
+
+def _emit_finding(
+    finding: Any,
+    audience: str,
+    push: NtfyChannel | None,
+    web: StatusServer | None = None,
+) -> None:
     msg = narrate(finding, audience=audience)
     write_card(msg)
     if push is not None:
         push.send(msg)
+    if web is not None:
+        web.store.set_message(msg, why=explain_why(finding))
 
 
 def _cmd_watch(args: argparse.Namespace) -> int:
     eng = Engine(ctx=EngineContext())
     push = _make_push_channel(args)
-    if args.stdin:
-        for rec in iter_records(sys.stdin):
-            for f in eng.process(rec):
-                _emit_finding(f, args.audience, push)
-        return 0
 
-    cmd_tail = list(args.cmd)
-    if cmd_tail and cmd_tail[0] == "--":
-        cmd_tail = cmd_tail[1:]
-    if args.pid is not None:
-        obs_cmd = [args.observer, str(args.pid)]
-    elif cmd_tail:
-        obs_cmd = [args.observer, "--", *cmd_tail]
+    if args.stdin:
+        records = iter_records(sys.stdin)
     else:
-        print("error: watch needs --stdin, --pid PID, or -- CMD", file=sys.stderr)
-        return 1
+        cmd_tail = list(args.cmd)
+        if cmd_tail and cmd_tail[0] == "--":
+            cmd_tail = cmd_tail[1:]
+        if args.pid is not None:
+            obs_cmd = [args.observer, str(args.pid)]
+        elif cmd_tail:
+            obs_cmd = [args.observer, "--", *cmd_tail]
+        else:
+            print("error: watch needs --stdin, --pid PID, or -- CMD", file=sys.stderr)
+            return 1
+        records = read_observer(obs_cmd)
+
+    web: StatusServer | None = None
+    if args.web is not None:
+        web = StatusServer(port=args.web).start()
+        print(f"Pitwall status page: {web.url}/", file=sys.stderr, flush=True)
 
     try:
-        for rec in read_observer(obs_cmd):
+        for rec in records:
+            _record_web_sample(web, rec)
             for f in eng.process(rec):
-                _emit_finding(f, args.audience, push)
+                _emit_finding(f, args.audience, push, web)
     except FileNotFoundError:
         print(f"error: observer binary not found: {args.observer}", file=sys.stderr)
         return 2
+    finally:
+        if web is not None:
+            web.stop()
     return 0
 
 
