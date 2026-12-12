@@ -17,6 +17,7 @@ Usage:
     tasks.py check-deps ID                exit 1 and list unmet deps
     tasks.py tests ID                     test files, one per line
     tasks.py test-note ID                 exit 0 if "## Test changes" has text
+    tasks.py wip-tests ID                 test files of OTHER in-progress tasks (finish skips them)
     tasks.py progress ID TEXT             append a dated line under "## Progress"
     tasks.py validate                     sanity-check every card (CI / tests)
     tasks.py whoami                       team member name (.team-member or $TEAM_MEMBER)
@@ -273,6 +274,19 @@ def main(argv):
         if cmd == "tests":
             for t in find(args[0]).get("tests", []):
                 print(t)
+            return 0
+        if cmd == "wip-tests":
+            # Test files of other in-progress tasks: they may be locked and
+            # still red, so `finish` leaves them out of the full-suite run.
+            mine = set(find(args[0]).get("tests", []))
+            seen = set()
+            for c in all_cards():
+                if c["id"] == args[0] or c.get("status") != "in-progress":
+                    continue
+                for t in c.get("tests", []):
+                    if t not in mine and t not in seen:
+                        seen.add(t)
+                        print(t)
             return 0
         if cmd == "test-note":
             note = re.sub(r"\(Only if.*?\)", "", section(args[0], "Test changes"), flags=re.S).strip()

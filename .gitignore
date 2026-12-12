@@ -16,3 +16,8 @@ compile_commands.json
 
 # Python bytecode
 __pycache__/
+.vscode/
+dist/
+
+# Scratch output of run.sh / build_and_run.sh (submitted results: artifacts/results/)
+/results/

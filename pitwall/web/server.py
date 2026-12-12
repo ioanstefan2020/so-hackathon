@@ -244,12 +244,12 @@ class StatusServer:
                     return
 
                 if path == "/events":
-                    self.close_connection = True
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                     self.send_header("Cache-Control", "no-cache")
-                    self.send_header("Connection", "keep-alive")
+                    self.send_header("Connection", "close")
                     self.end_headers()
+                    self.close_connection = True
 
                     seq, snap = server_ref.store.current_with_seq()
                     try:

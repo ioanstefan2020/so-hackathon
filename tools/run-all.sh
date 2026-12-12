@@ -21,7 +21,11 @@ both) ;;
 esac
 
 sudo -v
-bazel build //... >/dev/null
+if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+	sudo -u "$SUDO_USER" bash -lc "export PATH=\"\$HOME/.local/bin:\$PATH\"; cd '$root' && bazel build //..." >/dev/null
+else
+	bazel build //... >/dev/null
+fi
 
 for workload in market-data cpu-intensive io-intensive; do
 	for ipc in shm unix net; do

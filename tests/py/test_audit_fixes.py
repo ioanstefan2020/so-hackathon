@@ -335,6 +335,7 @@ class NarratorAndChannelFixesTest(unittest.TestCase):
             pid=4242,
             comm="md-net-consumer",
             summary="jitter",
+            evidence=[Evidence("cpu_migrations_per_s", 12.0, 0.5, "moves/s")],
             fix=Fix(action="pin_cpu", target_pid=4242, params={"cpu": "current"}, reversible=True, description="pin"),
             confidence=0.6,
         )
@@ -342,8 +343,7 @@ class NarratorAndChannelFixesTest(unittest.TestCase):
         m_tr = narrate_finding(mig, audience="trader")
         self.assertNotIn("extra time/s", m_ops["body"])
         self.assertNotIn("CPU current", m_ops["body"])
-        self.assertIn("..", m_tr["body"] + "X") if False else None
-        self.assertIn(". Added", m_tr["body"]) if "Added" in m_tr["body"] else self.assertTrue(m_tr["body"].endswith("."))
+        self.assertTrue(m_tr["body"].endswith("."))
         self.assertEqual(validate_message(m_ops), [])
         self.assertEqual(validate_message(m_tr), [])
 
@@ -477,7 +477,7 @@ class WebAndPlotFixesTest(unittest.TestCase):
                     "runnable_delay_ms": float("nan") if i == 0 else (200.0 if i == 2 else 0.5),
                     "wait_culprits": [{"pid": 9, "comm": "hog", "cpu": 0, "wait_ms": 190.0}] if i == 2 else [],
                 }
-                for i in range(4)
+                for i in range(5)
             ]
             p.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
             streams = [pr.parse_stream(p)]
