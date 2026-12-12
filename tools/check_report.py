@@ -30,7 +30,11 @@ def _done_bonus_task_ids(root: Path) -> list[str]:
         if not card_path.is_file():
             continue
         body = card_path.read_text(encoding="utf-8")
-        if re.search(r"REPORT\.md bonus section", body, re.IGNORECASE):
+        if re.search(
+            r"^\s*-\s+\[[ xX]\]\s+.*REPORT\.md bonus section",
+            body,
+            re.IGNORECASE | re.MULTILINE,
+        ):
             ids.append(str(card["id"]))
     return ids
 

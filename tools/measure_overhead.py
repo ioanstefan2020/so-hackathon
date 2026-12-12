@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -122,15 +123,16 @@ def run_mode(mode: str, *, rate: int, duration: int) -> dict[str, str]:
             cons_cpu_ms = total_cpu_ms
             tracer_cpu_ms = 0.0
         elif mode == "strace":
+            with tempfile.NamedTemporaryFile(suffix=".strace", delete=False) as tf:
+                tmp_file = Path(tf.name)
             proc = subprocess.Popen(
-                ["strace", "-c", str(CONSUMER)],
+                ["strace", "-c", "-o", str(tmp_file), str(CONSUMER)],
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                text=True,
+                stderr=subprocess.DEVNULL,
             )
             _, status, ru = os.wait4(proc.pid, 0)
             wall = time.monotonic() - t0
-            stderr_text = proc.stderr.read() if proc.stderr else ""
+            stderr_text = tmp_file.read_text(encoding="utf-8", errors="replace")
             total_cpu_ms = (ru.ru_utime + ru.ru_stime) * 1000.0
             cons_cpu_ms = total_cpu_ms
             tracer_cpu_ms = 0.0
@@ -141,8 +143,7 @@ def run_mode(mode: str, *, rate: int, duration: int) -> dict[str, str]:
             proc = subprocess.Popen(
                 [str(OBSERVER), "-i", "1000", "-o", str(tmp_file), "--", str(CONSUMER)],
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                text=True,
+                stderr=subprocess.DEVNULL,
             )
             _, status, ru = os.wait4(proc.pid, 0)
             wall = time.monotonic() - t0
@@ -151,15 +152,16 @@ def run_mode(mode: str, *, rate: int, duration: int) -> dict[str, str]:
             cons_cpu_ms = obs_cons_cpu if obs_cons_cpu is not None else total_cpu_ms
             tracer_cpu_ms = max(0.0, total_cpu_ms - cons_cpu_ms)
         elif mode == "bpftrace":
+            with tempfile.NamedTemporaryFile(suffix=".bt", delete=False) as tf:
+                tmp_file = Path(tf.name)
             proc = subprocess.Popen(
-                ["bpftrace", "-q", "-e", _BPFTRACE_PROG, "-c", str(CONSUMER)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
+                ["bpftrace", "-q", "-o", str(tmp_file), "-e", _BPFTRACE_PROG, "-c", str(CONSUMER)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
             )
             _, status, ru = os.wait4(proc.pid, 0)
             wall = time.monotonic() - t0
-            out_text = proc.stdout.read() if proc.stdout else ""
+            out_text = tmp_file.read_text(encoding="utf-8", errors="replace")
             total_cpu_ms = (ru.ru_utime + ru.ru_stime) * 1000.0
             cons_cpu_ms = total_cpu_ms
             tracer_cpu_ms = 0.0
@@ -209,7 +211,10 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print("Note: running without root; skipping observer and bpftrace (run with sudo for all 4).", flush=True)
 
-    rows = [run_mode(m, rate=args.rate, duration=args.duration) for m in modes]
+    rows = []
+    for idx, m in enumerate(modes, 1):
+        print(f"[{idx}/{len(modes)}] running {m} ({args.duration}s)...", file=sys.stderr, flush=True)
+        rows.append(run_mode(m, rate=args.rate, duration=args.duration))
     print("| tracer | wall (s) | consumer+tracer CPU (ms) | CPU % | throughput | recvfrom / syscall latency |")
     print("| --- | --- | --- | --- | --- | --- |")
     for r in rows:

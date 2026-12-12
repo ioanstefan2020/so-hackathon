@@ -187,16 +187,19 @@ Each bonus feature implemented beyond the 6 core TODOs is documented below (what
 
 ## Observer overhead (`D5.1`)
 
-Measured by running `bazel-bin/feed/feed-net-producer --rate 20000 --duration 3 --file market-data/updates__10k.txt --loop` against unmodified `bazel-bin/market-data/md-net-consumer` via `python3 tools/measure_overhead.py --rate 20000 --duration 3` (60,000 messages over 3 s):
+Measured on this host by running `bazel-bin/feed/feed-net-producer --rate 20000 --duration 3 --file market-data/updates__10k.txt --loop` against unmodified `bazel-bin/market-data/md-net-consumer` via `sudo python3 tools/measure_overhead.py --rate 20000 --duration 3` (60,000 messages over 3 s):
 
-| tracer | wall (s) | consumer+tracer CPU (ms) | CPU % | throughput | recvfrom / syscall latency |
+| tracer | wall (s) | consumer + tracer CPU (ms) | CPU % | throughput | measured `recvfrom` time |
 | --- | --- | --- | --- | --- | --- |
-| none (baseline) | 3.003 | 256.7 | 8.55% | 60000 msgs (20000/s) | no syscall tracing |
-| strace (`-c`) | 3.007 | 1312.5 | 43.65% | 59999 msgs (20000/s) | 5 µs/call (60000 calls) |
+| none (baseline) | 3.002 | 255.9 | 8.52% | 59999 msgs (20000/s) | not traced |
+| `observer` (eBPF, `-i 1000`) | 3.165 | 343.7 | 10.86% | 60000 msgs (20000/s) | 48.8 µs/call (60005 calls) |
+| `bpftrace` (eBPF, `-c`) | 3.694 | 529.2 | 14.33% | 59999 msgs (20000/s) | – |
+| `strace -c` (ptrace) | 3.005 | 1342.1 | 44.66% | 59999 msgs (20000/s) | 6 µs/call (60000 calls) |
 
-Pending root run (`sudo python3 tools/measure_overhead.py --rate 20000 --duration 3`) for `observer` and `bpftrace` rows.
-
-**Why `observer` beats `strace`:** `strace` relies on `ptrace(PTRACE_SYSCALL)`, forcing two user/kernel/tracer context switches on every syscall (`60,000` `recvfrom` calls = `120,000` stops), raising total CPU from `8.55%` (`256.7 ms`) to `43.65%` (`1,312.5 ms`, **5.1×** higher). By contrast, `observer` and `bpftrace` aggregate counters and histograms inside kernel eBPF per-CPU maps, reading them only once per interval (`-i 1000` ms).
+**What the overhead measurement shows:**
+- **CPU cost:** `observer` adds only **+87.8 ms** total CPU (`8.52%` → `10.86%`, **1.34×** baseline) across 60,000 syscalls, vs. `bpftrace` at `529.2 ms` (`14.33%`, including LLVM/BTF startup compilation of ~0.69 s wall time) and `strace -c` at **1,342.1 ms (`44.66%`, 5.24× baseline)**.
+- **Why `observer` beats `strace`:** `strace` uses `ptrace(PTRACE_SYSCALL)`, forcing two user/kernel/tracer context switches on every syscall (`60,000` `recvfrom` calls = `120,000` ptrace stops). `observer` and `bpftrace` stay in kernel eBPF per-CPU maps and only cross to user space once per 1,000 ms interval (`observer` pre-compiled with CO-RE/libbpf so startup takes ~0.16 s vs. `bpftrace`'s ~0.69 s).
+- **Throughput:** At 20,000 msg/s all four modes kept pace with the producer (`~20,000/s`), though `strace` already consumed nearly half of a CPU core (`44.66%`). Note that `strace -c` reports `6 µs/call` for in-kernel `recvfrom` excluding its own ptrace stop overhead, whereas `observer` measures full `sys_enter`→`sys_exit` duration (`48.8 µs/call`, which includes waiting up to one 50 µs pacing period when `recvfrom` arrives ahead of the producer).
 
 ---
 
