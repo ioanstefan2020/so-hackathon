@@ -1,0 +1,12 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+
+cc_binary(
+    name = "syscall-gen",
+    srcs = ["syscall-gen.c"],
+    copts = [
+        "-Wall",
+        "-Wextra",
+    ],
+    linkopts = ["-lpthread"],
+    visibility = ["//tests:__subpackages__"],
+)
