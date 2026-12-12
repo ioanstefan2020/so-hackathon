@@ -11,7 +11,7 @@
 
 static void test_observer_start_exact(void)
 {
-	const int pids[] = { 4242, 4243 };
+	const int pids[] = {4242, 4243};
 	char buf[512];
 	int n;
 
@@ -27,17 +27,17 @@ static void test_observer_start_exact(void)
 
 static void test_observer_start_one_target(void)
 {
-	const int pids[] = { 7 };
+	const int pids[] = {7};
 	char buf[512];
 
-	CHECK(format_observer_start(buf, sizeof(buf), TS, pids, 1, 1000,
-				    "k") > 0);
+	CHECK(format_observer_start(buf, sizeof(buf), TS, pids, 1, 1000, "k") >
+	      0);
 	CHECK(strstr(buf, "\"pid\":7,\"targets\":[7],") != NULL);
 }
 
 static void test_observer_start_escapes_kernel(void)
 {
-	const int pids[] = { 1 };
+	const int pids[] = {1};
 	char buf[512];
 
 	CHECK(format_observer_start(buf, sizeof(buf), TS, pids, 1, 1000,
@@ -47,12 +47,12 @@ static void test_observer_start_escapes_kernel(void)
 
 static void test_observer_start_bad_input(void)
 {
-	const int pids[] = { 1 };
+	const int pids[] = {1};
 	char buf[512];
 
-	CHECK_EQ(format_observer_start(buf, sizeof(buf), TS, pids, 0, 1000,
-				       "k"),
-		 -EINVAL);
+	CHECK_EQ(
+		format_observer_start(buf, sizeof(buf), TS, pids, 0, 1000, "k"),
+		-EINVAL);
 	CHECK_EQ(format_observer_start(buf, 20, TS, pids, 1, 1000, "k"),
 		 -ENOSPC);
 	CHECK_EQ(format_observer_start(NULL, 0, TS, pids, 1, 1000, "k"),
@@ -88,8 +88,7 @@ static void test_target_exit_unknown_code(void)
 
 	/* Unknown exit code: the key is absent, never a made-up 0. */
 	CHECK(format_target_exit(buf, sizeof(buf), TS, 4242, -1, 0) > 0);
-	CHECK(strstr(buf, "\"event\":\"target_exit\",\"pid\":4242}\n") !=
-	      NULL);
+	CHECK(strstr(buf, "\"event\":\"target_exit\",\"pid\":4242}\n") != NULL);
 	CHECK(strstr(buf, "exit_code") == NULL);
 }
 
