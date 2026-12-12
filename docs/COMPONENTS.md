@@ -42,7 +42,15 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 
 ## feed producers (I1.3): ⬜
 
-## contracts & fixtures (I1.4): ⬜
+## contracts & fixtures (I1.4): ✅
+- **What:** Stdlib-only validators for contracts C1–C4 (`pitwall/contracts.py`) and a deterministic generator (`tests/fixtures/make_samples.py`) producing realistic C1 observer JSONL streams in `tests/fixtures/samples/`.
+- **Run:**
+  - `python3 tests/fixtures/make_samples.py [--out DIR]` (regenerates all 7 `.jsonl` fixture streams deterministically)
+  - In Python: `from pitwall.contracts import validate_observer_line, validate_finding, validate_message, validate_action`
+- **Input:** Parsed JSON dict for C1–C4; each validator returns `list[str]` (empty list = valid). Unknown extra fields are accepted; `None` / absent optional fields are allowed.
+- **Output:** `tests/fixtures/samples/{calm,noisy-neighbor,syscall-storm,fsync-storm,page-fault-storm,migration-jitter,startup-faults}.jsonl` (`pid: 4242`, culprit `pid: 4411, comm: "backup-job"`, `interval_ms: 1000`).
+- **Limits:** `validate_observer_line` validates structure and types per C1 without checking temporal ordering across lines.
+- **Tests:** `tools/test.sh tests/py/test_contracts.py tests/py/test_fixture_files.py` (no root).
 
 ## scenarios (I2.1): ⬜
 
