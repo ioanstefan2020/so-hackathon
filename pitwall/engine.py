@@ -44,6 +44,10 @@ class Engine:
         detectors: dict[str, DetectorFn] | None = None,
         impact_fn: ImpactFn | None = None,
         ctx: EngineContext | None = None,
+        verifier: Any | None = None,
+        on_verified: Callable[[Any, dict[str, Any]], None] | None = None,
+        audience: str = "ops",
+        narrate_fn: Callable[..., dict[str, Any]] | None = None,
     ) -> None:
         self.ctx = ctx or EngineContext()
         self.baseline: Baseline = baseline if baseline is not None else NullBaseline()
@@ -56,6 +60,11 @@ class Engine:
         self.impact_fn: ImpactFn = impact_fn if impact_fn is not None else identity_impact
         self._comms: dict[int, str] = {}
         self._last_emitted: dict[tuple[str, int], tuple[float, int]] = {}
+        self._verifier = verifier
+        self._on_verified = on_verified
+        self._audience = audience
+        self._narrate_fn = narrate_fn
+        self._verified: list[tuple[Any, dict[str, Any]]] = []
 
     def _remember_comm(self, item: Sample | Event) -> None:
         if isinstance(item, Event) and item.pid is not None:
@@ -99,7 +108,74 @@ class Engine:
                 enriched = self._enrich(f, item, window)
                 if self._allow_emit(enriched):
                     emitted.append(enriched)
+        if self._verifier is not None and self._verifier.pending_count > 0:
+            done = self._verifier.on_sample(item, now=self.ctx.now())
+            if done:
+                self._record_verifications(done)
         return emitted
+
+    def _record_verifications(self, results: list[Any]) -> list[tuple[Any, dict[str, Any]]]:
+        narrate_fn = self._narrate_fn
+        if narrate_fn is None:
+            from pitwall.narrator import narrate_action
+
+            narrate_fn = narrate_action
+        out: list[tuple[Any, dict[str, Any]]] = []
+        for res in results:
+            msg = narrate_fn(res.to_dict(), audience=self._audience)
+            pair = (res, msg)
+            self._verified.append(pair)
+            out.append(pair)
+            if self._on_verified is not None:
+                self._on_verified(res, msg)
+        return out
+
+    def apply_fix(
+        self,
+        finding: Finding,
+        *,
+        dry_run: bool = False,
+        apply_fn: Callable[..., Any] | None = None,
+        undo_fn: Callable[..., Any] | None = None,
+        narrate_fn: Callable[..., dict[str, Any]] | None = None,
+    ) -> Any:
+        """Plan, apply, and schedule post-fix verification for a Finding."""
+        from pitwall.fixer import apply as default_apply, plan, undo as default_undo
+        from pitwall.verify import Verifier
+
+        if narrate_fn is not None:
+            self._narrate_fn = narrate_fn
+        action = plan(finding)
+        applier = apply_fn if apply_fn is not None else default_apply
+        res = applier(action, dry_run=dry_run)
+        if res.status == "applied" and not dry_run:
+            if self._verifier is None:
+                self._verifier = Verifier(
+                    undo_fn=undo_fn if undo_fn is not None else default_undo,
+                    now=self.ctx.now,
+                )
+            elif undo_fn is not None and self._verifier.undo_fn is None:
+                self._verifier.undo_fn = undo_fn
+            self._verifier.start(
+                finding,
+                res,
+                self.windows.get(finding.pid),
+                now=self.ctx.now(),
+            )
+        return res
+
+    def tick_verifications(self) -> list[tuple[Any, dict[str, Any]]]:
+        """Check for timed-out pending verifications."""
+        if self._verifier is None or self._verifier.pending_count == 0:
+            return []
+        done = self._verifier.tick(now=self.ctx.now())
+        return self._record_verifications(done) if done else []
+
+    def pop_verified(self) -> list[tuple[Any, dict[str, Any]]]:
+        """Return and clear all completed (ActionResult, C3 message) verifications."""
+        out = list(self._verified)
+        self._verified.clear()
+        return out
 
     def run(self, records: Iterable[Sample | Event]) -> list[Finding]:
         """Run all records through the engine and return every emitted Finding."""
