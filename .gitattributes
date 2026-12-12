@@ -1,0 +1,10 @@
+docs/NOTES.md merge=union
+
+# GitHub language stats: count only code we wrote.
+market-data/** linguist-vendored
+cpu-intensive/** linguist-vendored
+io-intensive/** linguist-vendored
+example/** linguist-vendored
+observer/syscall_names.h linguist-generated
+tasks/** linguist-documentation
+docs/** linguist-documentation
