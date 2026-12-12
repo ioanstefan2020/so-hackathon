@@ -202,7 +202,37 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 
 ## verify (D4.2): ⬜
 
-## narrator (I4.1): ⬜
+## narrator (I4.1): ✅
+- **What:** Plain-language C3 narrator (`pitwall/narrator/`) turning C2 findings and C4 fix/verify results into audience-tailored messages (`trader`, `ops`, `dev`) with optional Claude polish (`pitwall/narrator/claude.py`) guarded by a strict number/culprit/length safety net.
+- **Run / API:**
+  ```python
+  from pitwall.narrator import narrate, narrate_finding, narrate_action, explain_why
+  msg = narrate(finding, audience="trader", use_claude=True)  # falls back silently to templates
+  c4_msg = narrate_action(action_dict, audience="ops")
+  why_text = explain_why(finding)
+  ```
+- **Input:** Contract C2 `Finding` (with or without `impact` / `culprit`) or Contract C4 action dict; optional `ANTHROPIC_API_KEY` + `PITWALL_MODEL` (default `claude-opus-5-5`).
+- **Output:** Contract C3 message (`title` ≤ 60 chars, `body` ≤ 240 chars, calm tone, no kernel jargon for `trader`/`ops`). Real examples (`cpu_contention`, `syscall_storm`, `fsync_per_message`):
+  - **trader:**
+    ```json
+    {"v": 1, "finding_id": "cpu_contention:4242:1765300021000", "audience": "trader", "title": "Your price feed is 310 ms behind", "body": "`backup-job` is sharing its CPU. Traders saw stale prices 4% of the time (about $1,263/hour).", "actions": [{"label": "Fix it", "action": "apply"}, {"label": "Why?", "action": "why"}, {"label": "Snooze 1h", "action": "snooze"}], "severity": "warn"}
+    {"v": 1, "finding_id": "syscall_storm:4242:1765300042000", "audience": "trader", "title": "Your price feed is slowed by tiny writes", "body": "`md-net-consumer` is sending many tiny updates instead of batching. Traders saw stale prices 1% of the time (about $360/hour).", "actions": [{"label": "Why?", "action": "why"}, {"label": "Snooze 1h", "action": "snooze"}], "severity": "warn"}
+    {"v": 1, "finding_id": "fsync_per_message:4242:1765300042000", "audience": "trader", "title": "Your price feed is waiting on disk flushes", "body": "`md-net-consumer` is flushing to disk on nearly every update. Traders saw stale prices 6% of the time (about $2,160/hour).", "actions": [{"label": "Why?", "action": "why"}, {"label": "Snooze 1h", "action": "snooze"}], "severity": "warn"}
+    ```
+  - **ops:**
+    ```json
+    {"v": 1, "finding_id": "cpu_contention:4242:1765300021000", "audience": "ops", "title": "md-net-consumer waiting for CPU (310 ms)", "body": "`md-net-consumer` waits 310 ms/s because `backup-job` shares its CPU. Fix: move to idle CPU 7 (reversible).", "actions": [{"label": "Fix it", "action": "apply"}, {"label": "Why?", "action": "why"}, {"label": "Snooze 1h", "action": "snooze"}], "severity": "warn"}
+    {"v": 1, "finding_id": "syscall_storm:4242:1765300042000", "audience": "ops", "title": "md-net-consumer flooding small I/O calls", "body": "`md-net-consumer` makes excessive small I/O calls instead of batching. Advice: batch small writes (writev / larger buffers).", "actions": [{"label": "Why?", "action": "why"}, {"label": "Snooze 1h", "action": "snooze"}], "severity": "warn"}
+    {"v": 1, "finding_id": "fsync_per_message:4242:1765300042000", "audience": "ops", "title": "md-net-consumer flushing disk per message", "body": "`md-net-consumer` flushes to disk too often, adding 640 ms/s delay. Advice: group commit: fsync every N messages or every 5 ms.", "actions": [{"label": "Why?", "action": "why"}, {"label": "Snooze 1h", "action": "snooze"}], "severity": "warn"}
+    ```
+  - **dev:**
+    ```json
+    {"v": 1, "finding_id": "cpu_contention:4242:1765300021000", "audience": "dev", "title": "cpu_contention on md-net-consumer (pid 4242)", "body": "runnable_delay_ms 310 ms vs 0.50 ms; msg.p99_us 3.1 ms vs 0.04 ms culprit backup-job (pid 4411). Fix: pin_cpu -> CPU 7.", "actions": [{"label": "Fix it", "action": "apply"}, {"label": "Why?", "action": "why"}, {"label": "Snooze 1h", "action": "snooze"}], "severity": "warn"}
+    {"v": 1, "finding_id": "syscall_storm:4242:1765300042000", "audience": "dev", "title": "syscall_storm on md-net-consumer (pid 4242)", "body": "syscalls_per_s 121,871 calls/s vs 5,000 calls/s; fast_syscall_share 99% vs 50%. Fix: advice_only (batch small writes (writev / larger buffers)).", "actions": [{"label": "Why?", "action": "why"}, {"label": "Snooze 1h", "action": "snooze"}], "severity": "warn"}
+    {"v": 1, "finding_id": "fsync_per_message:4242:1765300042000", "audience": "dev", "title": "fsync_per_message on md-net-consumer (pid 4242)", "body": "fsync_per_s 950 calls/s vs 0 calls/s; fsync_time_share 64% vs 0%. Fix: advice_only (group commit: fsync every N messages or every 5 ms).", "actions": [{"label": "Why?", "action": "why"}, {"label": "Snooze 1h", "action": "snooze"}], "severity": "warn"}
+    ```
+- **Limits:** `claude.py` falls back to templates whenever `anthropic` is missing, `ANTHROPIC_API_KEY` is unset, timeout (5 s) / API error occurs, or any safety check (length, jargon, ungrounded numbers, new process identifiers) fails.
+- **Tests:** `tools/test.sh tests/py/test_narrator.py` (no root).
 
 ## channels: terminal + push (I4.2): ⬜
 
