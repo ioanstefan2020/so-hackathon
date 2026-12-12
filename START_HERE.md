@@ -43,6 +43,17 @@ It will:
 
 Then say "next task" again. That's the whole loop.
 
+### Using Gemini CLI instead (or when Claude tokens run out)
+
+```bash
+gemini -m gemini-4-hydrogen      # from the repo folder
+```
+
+- It reads `AGENTS.md` + `GEMINI.md`, uses the same skills (`.agents/skills` → `.claude/skills`), and the same SessionStart hook pulls `main` and shows your next task.
+- Say the same thing: **work on my next task**.
+- Thinking level: `high`, the default. Switch to `gemini-4-neon` (`/model`) for a hard bug.
+- Claude and Gemini sessions can take turns on the same task: the state is in the task card, `handoffs/` and git, not in the chat.
+
 ## 3. Things you'll be asked to do (the agent can't)
 
 | when | you run (in Claude Code, prefix with `!`) |

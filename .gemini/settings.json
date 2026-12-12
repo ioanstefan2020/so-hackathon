@@ -1,0 +1,20 @@
+{
+  "context": {
+    "fileName": ["AGENTS.md", "GEMINI.md"]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "agent-sync",
+            "description": "Pull origin/main and show the next task",
+            "command": "cd \"${GEMINI_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-.}}\" && tools/agent-sync.sh pull --session-start --format gemini 2>/dev/null || true",
+            "timeout": 60000
+          }
+        ]
+      }
+    ]
+  }
+}

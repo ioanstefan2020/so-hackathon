@@ -75,7 +75,17 @@ do_save() {
 
 session_start() {
 	# Called by the SessionStart hook: never fail, keep output short (it is
-	# added to the agent's context).
+	# added to the agent's context). --format gemini wraps it in the JSON
+	# that Gemini CLI hooks expect.
+	if [ "${1:-}" = gemini ]; then
+		session_start_text | python3 -c 'import json,sys; print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": sys.stdin.read()}}))'
+		exit 0
+	fi
+	session_start_text
+	exit 0
+}
+
+session_start_text() {
 	do_pull >/dev/null 2>&1 || true
 	local who mine next handoff
 	who=$(me)
@@ -90,7 +100,6 @@ session_start() {
 	else
 		echo "[agent-sync] run tools/setup.sh first (sets your name)."
 	fi
-	exit 0
 }
 
 cmd_start() {
@@ -224,7 +233,10 @@ cmd=${1:-}
 shift || true
 case $cmd in
 pull)
-	[ "${1:-}" = --session-start ] && session_start
+	if [ "${1:-}" = --session-start ]; then
+		[ "${2:-}" = --format ] && session_start "${3:-}"
+		session_start
+	fi
 	do_pull
 	;;
 save) do_save "${1:?message required}" ;;
