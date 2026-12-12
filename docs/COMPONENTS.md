@@ -247,7 +247,42 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 - **Limits:** `msg` comes from D2.5 (not built yet), so on real observer output today there's no cost, only delay. The stale-time formula assumes evenly spread messages. The "excess latency" uses the median (p50), so a slowdown that only hits the tail shows little extra delay (the cost, from `stale_ratio`, still sees it).
 - **Tests:** `tools/test.sh tests/py/test_impact.py` (no root).
 
-## fixer (D4.1): ⬜
+## fixer (D4.1): ✅
+- **What:** Safe, reversible remediation engine (`pitwall/fixer.py`) implementing `plan(finding) -> Action`, `apply(action, dry_run=False) -> ActionResult` (contract C4), `undo(token)`, and `undo_all()` with an append-only undo journal (`~/.cache/pitwall/actions.jsonl`) and `pitwall fix` CLI commands.
+- **Run / API:**
+  ```bash
+  python3 -m pitwall fix apply FINDING.json [--dry-run] [--journal PATH]
+  python3 -m pitwall fix undo (TOKEN | --all) [--journal PATH]
+  ```
+  ```python
+  from pitwall.fixer import plan, apply, undo, undo_all
+  action = plan(finding)                          # accepts Finding or C2 dict
+  res = apply(action, dry_run=False)              # pin_cpu (all threads), renice, or cap_cpu
+  undone = undo(res.undo_token)                   # restores exact prior state
+  results = undo_all()                            # reverses all active journal entries in LIFO order
+  ```
+- **Input:** Contract C2 `Finding` (or dict) for `plan`/`apply`, or an `undo_token` / `--all` for `undo`.
+  - `pin_cpu`: applies `os.sched_setaffinity` across every thread in `/proc/<pid>/task` (`"current"` resolves the CPU from `/proc/<pid>/stat`); undo restores each thread's mask.
+  - `renice`: applies `os.setpriority(PRIO_PROCESS, tid, nice)` (default `+10`); undo restores saved priorities.
+  - `cap_cpu`: creates `/sys/fs/cgroup/pitwall-<pid>`, writes `cpu.max` (default `"20000 100000"`), moves the PID via `cgroup.procs`; undo moves back to the original cgroup (`0::` line in `/proc/<pid>/cgroup`) and removes the dir.
+- **Guardrails** (refused with `status="refused"` and no journal write; checked on both live and dry-run):
+
+  | guardrail | check |
+  |---|---|
+  | Allowlist / no-op | `action` must be in `{pin_cpu, renice, cap_cpu}`; `advice_only` is refused (`"nothing to apply"`) |
+  | Init protection | `target_pid <= 0` or `target_pid == 1` refused |
+  | Kernel threads | `pid == 2`, `ppid == 2`, or `PF_KTHREAD` (`0x00200000`) in `/proc/<pid>/stat` refused |
+  | Self & observer | `os.getpid()`, `protected_pids`, or process named `observer` refused |
+  | Scope check | `target_pid` must be the finding's `pid` or `culprit.pid` |
+  | Duplicate guard | same `(action, target_pid)` already active in journal refused |
+
+- **Output:** Real C4 JSON from `apply()` and `undo()`:
+  ```json
+  {"v": 1, "finding_id": "cpu_contention:276372:1765300042000", "action": "pin_cpu", "status": "applied", "undo_token": "pin_cpu:276372:0-23", "dry_run": false, "detail": "pid 276372 -> CPU 0 (1 threads)", "verdict": ""}
+  {"v": 1, "finding_id": "cpu_contention:276372:1765300042000", "action": "pin_cpu", "status": "undone", "undo_token": "pin_cpu:276372:0-23", "dry_run": false, "detail": "restored CPU affinity for pid 276372", "verdict": ""}
+  ```
+- **Limits:** Raising priority on `renice` undo (e.g. `+5` → `0`) and writing `/sys/fs/cgroup` for `cap_cpu` require root; without root they return `status="failed"` with `"run pitwall with sudo for fixes"` (and failed undos stay active in the journal). CLI exit codes: 0 on `planned`/`applied`/`undone`, 2 on missing/invalid finding file, 3 on `failed`/`refused`.
+- **Tests:** `tools/test.sh tests/py/test_fixer.py` (no root; spawns short-lived child sleepers; skips root-only checks if run as root).
 
 ## verify (D4.2): ⬜
 
