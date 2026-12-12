@@ -149,11 +149,11 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
   - `pitwall/detectors/__init__.py`: `@detector("kind")` decorator on `def detect(window, baseline, ctx) -> list[Finding]` + `discover()` auto-importer (rejects duplicate kinds).
   - `pitwall/engine.py`: `Engine` + `EngineContext(now=..., cooldown_s=60.0, threshold=3.0, window_size=60)` — updates window & baseline, runs detectors, applies `impact_fn`, enforces per-`(kind, pid)` cooldown (unless severity escalates).
   - `pitwall/output/terminal.py`: `format_finding(finding)` compact terminal card.
-  - `pitwall/cli.py` + `pitwall/__main__.py`: `python3 -m pitwall diagnose FILE [--json]`, `watch (--stdin | --pid PID | -- CMD...)`, plus `fix`/`demo` stubs.
+  - `pitwall/cli.py` + `pitwall/__main__.py`: `python3 -m pitwall diagnose FILE [--json] [--audience ...]`, `watch (--stdin | --pid PID | -- CMD...) [--json] [--duration N]`, plus `fix` and `demo` stub.
 - **How to add a detector:** Create `pitwall/detectors/<name>.py` with `@detector("<kind>")` on `def detect(window, baseline, ctx) -> list[Finding]`. It is auto-discovered on `Engine()` startup.
 - **Run:** `python3 -m pitwall diagnose tests/fixtures/samples/calm.jsonl --json`
-- **Input / Output:** Reads C1 JSONL (`docs/CONTRACTS.md`); outputs C2 findings JSON (`--json`) or terminal cards. Exit code 2 on missing/unreadable file.
-- **Limits:** `NullBaseline` has no learned statistics yet (D3.1); `impact_fn` is identity unless you pass `impact.make_impact_fn(cfg)` (D3.3); `fix`/`demo` are stubs.
+- **Input / Output:** Reads C1 JSONL (`docs/CONTRACTS.md`); CLI wires `RobustBaseline` and `impact.make_impact_fn(impact.load_config())`, and outputs `{"status": "ok"|"degraded", "findings": [C2...], "messages": [C3...]}` (`--json`) or terminal cards. Exit code 2 on missing/unreadable file.
+- **Limits:** `Engine()` defaults to `NullBaseline` and `identity_impact` when instantiated directly without arguments (CLI wires `RobustBaseline` + `impact_fn`); `demo` is a stub until I5.3.
 - **Tests:** `tools/test.sh tests/py/test_engine_skeleton.py` (no root).
 
 ## baseline (D3.1): ✅
@@ -435,7 +435,24 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 - **Limits:** `measure_overhead.py` requires root for `observer` and `bpftrace` modes and raises `RuntimeError` if a traced run exits non-zero; `none`/`strace`/`bpftrace` run `md-net-consumer` as the invoking user (root under `sudo`), while `feed-net-producer` and `observer --` drop to `$SUDO_USER`.
 - **Tests:** `tools/test.sh tests/py/test_report.py` (no root).
 
-## pitwall agent skill (I5.2): ⬜
+## pitwall agent skill (I5.2): ✅
+- **What:** Agent-consumable CLI JSON envelope (`pitwall/cli.py`) and skill instructions (`.claude/skills/pitwall/SKILL.md`, mirrored via `.agents/skills/pitwall`) so AI agents can check a system or trace in one call and safely propose dry-run fixes.
+- **Run:**
+  - `python3 -m pitwall diagnose tests/fixtures/samples/calm.jsonl --json`
+  - `python3 -m pitwall diagnose tests/fixtures/samples/noisy-neighbor.jsonl --json --audience dev`
+  - `python3 -m pitwall watch --stdin --json --duration 5 < tests/fixtures/samples/syscall-storm.jsonl`
+  - `sudo python3 -m pitwall watch --pid <PID> --json --duration 30` (live target)
+- **Input:** C1 observer JSONL file (`diagnose`), stdin (`watch --stdin`), or live observer (`watch --pid` / `-- CMD...`) with optional `--duration SEC` and `--audience trader|ops|dev`.
+- **Output:** Stable JSON document `{"status": "ok"|"degraded", "findings": [C2...], "messages": [C3...]}` (`status` is `"degraded"` iff `findings` is non-empty). Real output (`diagnose tests/fixtures/samples/calm.jsonl --json`):
+  ```json
+  {
+    "status": "ok",
+    "findings": [],
+    "messages": []
+  }
+  ```
+- **Limits:** `watch --duration` on `--stdin` stops once a record arrives at or past the deadline (does not interrupt an idle blocked `stdin` read without input); live `--pid` / `-- CMD` passes `-d SEC` directly to `observer` and requires root. Skill safety rule: always run `pitwall fix apply ... --dry-run` and ask the human before applying.
+- **Tests:** `tools/test.sh tests/py/test_agent_skill.py` (no root; executes every `tests/fixtures` bash block in `.claude/skills/pitwall/SKILL.md` and validates C2/C3 JSON).
 
 ## demo (I5.3): ⬜
 
