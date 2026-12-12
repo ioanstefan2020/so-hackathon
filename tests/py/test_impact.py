@@ -51,6 +51,7 @@ def finding() -> Finding:
         evidence=[Evidence("runnable_delay_ms", 310.0, 0.5, "ms/s")],
         fix=Fix("pin_cpu", PID, {"cpu": 7}, True, "move the feed handler to idle CPU 7"),
         confidence=0.9, pid=PID, comm="md-net-consumer", ts_ms=1765300021000,
+        summary="runnable 31% of the time; CPU 3 held by backup-job",
         culprit=Culprit(4411, "backup-job"),
     )
 

@@ -150,7 +150,7 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 - **How to add a detector:** Create `pitwall/detectors/<name>.py` with `@detector("<kind>")` on `def detect(window, baseline, ctx) -> list[Finding]`. It is auto-discovered on `Engine()` startup.
 - **Run:** `python3 -m pitwall diagnose tests/fixtures/samples/calm.jsonl --json`
 - **Input / Output:** Reads C1 JSONL (`docs/CONTRACTS.md`); outputs C2 findings JSON (`--json`) or terminal cards. Exit code 2 on missing/unreadable file.
-- **Limits:** `NullBaseline` has no learned statistics yet (D3.1); `impact_fn` is identity (D3.3); `fix`/`demo` are stubs.
+- **Limits:** `NullBaseline` has no learned statistics yet (D3.1); `impact_fn` is identity unless you pass `impact.make_impact_fn(cfg)` (D3.3); `fix`/`demo` are stubs.
 - **Tests:** `tools/test.sh tests/py/test_engine_skeleton.py` (no root).
 
 ## baseline (D3.1): ⬜
@@ -164,7 +164,39 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 
 - **Tests:** `tools/test.sh tests/py/test_detectors_simple.py` (no root).
 
-## impact (D3.3): ⬜
+## impact (D3.3): ✅
+- **What:** `pitwall/impact.py` fills a finding's `impact` (contract C2): how much delay the slowdown adds, how often prices were stale, and what that costs per hour, with a sentence (`assumption`) that states the formula and the numbers used. Pure: no clock, no network.
+- **Use:**
+  ```python
+  from pitwall import impact
+  cfg = impact.load_config()                          # pitwall.toml, or defaults
+  engine = Engine(impact_fn=impact.make_impact_fn(cfg))   # engine hook (finding, window, baseline)
+  f = impact.apply(finding, window, cfg, baseline=b)  # or directly; baseline optional
+  impact.fmt_ms(0.0412)    # "0.04 ms"   (µs below 0.01 ms, s from 1000 ms; unit picked after rounding)
+  impact.fmt_money(1263.4) # "$1,263"    (half up; cents below $10; "€", "£", else "1,263 CHF"; negative/NaN -> "$0")
+  ```
+  Not wired into `pitwall/cli.py` yet: the engine still uses the identity hook until someone passes `make_impact_fn` (one line, in the CLI owner's file).
+- **Formula** (over the pid's last 3 samples; seconds = sum of `interval_ms` / 1000):
+  - `stale_ratio` = message-weighted mean of `msg.stale_ratio`
+  - stale ms per second = `stale_ratio` × 1000 (the share of each second the trader saw a stale price, if messages are evenly spread)
+  - `est_cost_per_hour` = stale ms per second × 3600 × `usd_per_stale_ms` × `symbols`
+  - `delay_ms_per_s`: if there is `msg` and the baseline knows the normal `msg.p50_us`: messages per second × max(0, p50 − normal p50) / 1000 (extra latency summed over one second's messages). Otherwise the runnable delay per second (time ready to run but waiting for a CPU).
+  - No `msg` in those samples: `stale_ratio` and `est_cost_per_hour` are absent (not measured, never 0). Empty window: `impact` stays unset.
+- **Config:** `pitwall.toml`, first found of: repo root, `~/.config/pitwall/pitwall.toml` (or `load_config(path)`):
+  ```toml
+  [impact]
+  usd_per_stale_ms = 0.10   # default; >= 0
+  symbols = 1               # default; whole number >= 1
+  currency = "USD"          # default
+  ```
+  No file found: defaults, quietly. A given path that's missing, broken TOML, or a bad value: a warning (logger `pitwall.impact`) and the default for what's wrong. Unknown keys are ignored.
+- **Output** (real, from the test window: 3 s, 3000 messages, 2.5% stale, 300 ms/s runnable delay):
+  ```json
+  {"delay_ms_per_s": 300.0, "stale_ratio": 0.025, "est_cost_per_hour": 9000.0, "currency": "USD", "assumption": "25.0 stale ms per second (2.5% of messages late) × 3600 s × $0.10 per stale ms × 1 symbol; delay = time ready to run but waiting for a CPU, per second."}
+  {"delay_ms_per_s": 200.0, "currency": "USD", "assumption": "No per-message data, so no cost estimate; delay = time ready to run but waiting for a CPU, per second."}
+  ```
+- **Limits:** `msg` comes from D2.5 (not built yet), so on real observer output today there's no cost, only delay. The stale-time formula assumes evenly spread messages. The "excess latency" uses the median (p50), so a slowdown that only hits the tail shows little extra delay (the cost, from `stale_ratio`, still sees it).
+- **Tests:** `tools/test.sh tests/py/test_impact.py` (no root).
 
 ## fixer (D4.1): ⬜
 
