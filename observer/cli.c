@@ -67,6 +67,7 @@ int observer_parse_args(int argc, char **argv, struct observer_opts *o,
 	memset(o, 0, sizeof(*o));
 	o->interval_ms = 1000;
 	o->slow_wait_us = 1000;
+	o->stale_us = 1000;
 	o->msg_layout = MSG_LAYOUT_NONE;
 
 	for (i = 1; i < argc; i++) {
@@ -123,6 +124,15 @@ int observer_parse_args(int argc, char **argv, struct observer_opts *o,
 			if (parse_u32(val, 0, UINT_MAX, &o->slow_wait_us) < 0) {
 				set_err(err, errlen,
 					"invalid --slow-wait-us '%s'", val);
+				return -1;
+			}
+		} else if (strcmp(arg, "--stale-us") == 0) {
+			val = next_val(argc, argv, &i, arg, err, errlen);
+			if (!val)
+				return -1;
+			if (parse_u32(val, 0, UINT_MAX, &o->stale_us) < 0) {
+				set_err(err, errlen, "invalid --stale-us '%s'",
+					val);
 				return -1;
 			}
 		} else if (strcmp(arg, "--msg-layout") == 0) {

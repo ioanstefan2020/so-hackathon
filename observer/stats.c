@@ -123,6 +123,17 @@ int format_sample_all(char *buf, size_t len, const struct sample_meta *m,
 		      const struct sched_report *sched,
 		      const struct culprit_entry *culprits, int nculprits)
 {
+	return format_sample_msg(buf, len, m, s, top, ntop, sched, culprits,
+				 nculprits, NULL);
+}
+
+int format_sample_msg(char *buf, size_t len, const struct sample_meta *m,
+		      const struct syscall_stats *s,
+		      const struct sc_top_entry *top, int ntop,
+		      const struct sched_report *sched,
+		      const struct culprit_entry *culprits, int nculprits,
+		      const struct msg_report *msg)
+{
 	size_t off = 0;
 	int b;
 
@@ -159,6 +170,8 @@ int format_sample_all(char *buf, size_t len, const struct sample_meta *m,
 		return -ENOSPC;
 	if (nculprits >= 0 &&
 	    culprit_append_json(buf, len, &off, culprits, nculprits))
+		return -ENOSPC;
+	if (msg && msg_append_json(buf, len, &off, msg))
 		return -ENOSPC;
 	if (append(buf, len, &off, "}\n"))
 		return -ENOSPC;

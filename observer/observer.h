@@ -6,6 +6,9 @@
 /* <10us, <100us, <1ms, <10ms, >=10ms */
 #define SYSCALL_HIST_BUCKETS 5
 
+/* Log2 latency buckets for per-message latency (D2.5): 0us, [1,2), ..., >=2^30us. */
+#define MSG_HIST_BUCKETS 32
+
 /* Processes watched at once, including followed children. */
 #define OBSERVER_MAX_TARGETS 1024
 
@@ -65,6 +68,15 @@ struct culprit_stats {
 	__u64 wait_ns; /* target wait charged to the culprit on this CPU */
 	__u64 waits;   /* waits it took part in */
 	char comm[OBSERVER_COMM_LEN]; /* NUL-terminated */
+};
+
+/* Per-message latency counters (D2.5), per CPU, keyed by tgid. */
+struct msg_stats {
+	__u64 count;
+	__u64 stale;
+	__u64 hist[MSG_HIST_BUCKETS];
+	__u64 max_ns;
+	__u64 max_epoch;
 };
 
 enum observer_event_type {
