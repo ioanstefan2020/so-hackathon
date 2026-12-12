@@ -112,7 +112,12 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 - **Limits:** Single active scenario per host for `net` (127.0.0.1:12026), `unix` (`/tmp/producer_consumer.sock`), or `shm` (`/shm-object-name`).
 - **Tests:** `tools/test.sh tests/py/test_scenario.py` (no root).
 
-## results & report tables (I2.2): ⬜
+## results & report tables (I2.2): 🚧 (tooling & REPORT.md skeleton done; awaiting sudo `results/` collection)
+- **What:** Summarizer (`tools/summarize_results.py`), feed observer runner (`tools/run-feed.sh`), and `REPORT.md` skeleton with the 3 required analysis questions, bonus index, and reproduction steps.
+- **Run:**
+  - `python3 tools/summarize_results.py results/*.json` (prints markdown per-file and per-workload IPC comparison tables; ignores partial samples `interval_ms < 900` and non-sample events; prints `"–"` for absent optional fields).
+  - `sudo tools/run-feed.sh <shm|unix|net> [consumer|producer] [duration_s] [rate]` (writes `results/feed-<ipc>-<role>.json`).
+- **Tests:** `tools/test.sh tests/py/test_summarize_results.py` (no root).
 
 ## pitwall engine (I3.1): ✅
 - **What:** Stdlib-only Pitwall backbone (`pitwall/`): streaming C1 reader, typed data model, per-PID rolling window, detector plugin registry, cooldown/dedupe engine, terminal formatter, and CLI.
