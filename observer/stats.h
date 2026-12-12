@@ -11,6 +11,7 @@
 
 #include "observer.h"
 #include "culprits.h"
+#include "mem.h"
 #include "msg_latency.h"
 #include "sched.h"
 #include "syscall_top.h"
@@ -85,6 +86,18 @@ int format_sample_msg(char *buf, size_t len, const struct sample_meta *m,
 		      const struct sched_report *sched,
 		      const struct culprit_entry *culprits, int nculprits,
 		      const struct msg_report *msg);
+
+/*
+ * format_sample_msg plus page faults and RSS (D2.4) when mem is not NULL.
+ * Same return values.
+ */
+int format_sample_mem(char *buf, size_t len, const struct sample_meta *m,
+		      const struct syscall_stats *s,
+		      const struct sc_top_entry *top, int ntop,
+		      const struct sched_report *sched,
+		      const struct culprit_entry *culprits, int nculprits,
+		      const struct msg_report *msg,
+		      const struct mem_report *mem);
 
 /* Append s as a JSON string (quotes included, escaped). 0 or -ENOSPC. */
 int json_append_str(char *buf, size_t len, size_t *off, const char *s);

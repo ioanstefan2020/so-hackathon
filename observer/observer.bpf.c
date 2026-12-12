@@ -101,6 +101,22 @@ struct {
 	__type(value, struct msg_stats);
 } msg_stats_map SEC(".maps");
 
+/* Page-fault counters per process, per CPU (D2.4). */
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_HASH);
+	__uint(max_entries, OBSERVER_MAX_TARGETS);
+	__type(key, __u32); /* tgid */
+	__type(value, struct mem_stats);
+} mem_faults SEC(".maps");
+
+/* Latest RSS members per process (D2.4). */
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, OBSERVER_MAX_TARGETS);
+	__type(key, __u32); /* tgid */
+	__type(value, struct rss_stats);
+} rss_map SEC(".maps");
+
 /* Events lost because the ring buffer was full. */
 __u64 events_dropped;
 /* syscall_nrs updates lost because the map was full. */
@@ -117,6 +133,8 @@ __u64 culprits_dropped;
 const volatile __u32 msg_pkt_size;
 const volatile __u32 msg_ts_offset;
 const volatile __u64 msg_stale_ns = 1000000ULL;
+/* Page size in bytes (D2.4): set by user space before load. */
+const volatile __u64 obs_page_size = 4096ULL;
 
 static __always_inline bool is_target(__u32 tgid)
 {
@@ -643,5 +661,123 @@ SEC("tracepoint/syscalls/sys_exit_read")
 int on_exit_read(struct trace_event_raw_sys_exit *ctx)
 {
 	msg_exit(ctx->ret);
+	return 0;
+}
+
+/* ---- page faults and RSS (D2.4) ---- */
+
+static __always_inline struct mem_stats *tgid_mem(__u32 tgid)
+{
+	struct mem_stats zero = {};
+	struct mem_stats *s;
+
+	s = bpf_map_lookup_elem(&mem_faults, &tgid);
+	if (s)
+		return s;
+	bpf_map_update_elem(&mem_faults, &tgid, &zero, BPF_NOEXIST);
+	return bpf_map_lookup_elem(&mem_faults, &tgid);
+}
+
+static __always_inline struct rss_stats *tgid_rss(__u32 tgid)
+{
+	struct rss_stats zero = {};
+	struct rss_stats *r;
+
+	r = bpf_map_lookup_elem(&rss_map, &tgid);
+	if (r)
+		return r;
+	bpf_map_update_elem(&rss_map, &tgid, &zero, BPF_NOEXIST);
+	return bpf_map_lookup_elem(&rss_map, &tgid);
+}
+
+static __always_inline void seed_rss_from_mm(struct rss_stats *r,
+					     struct mm_struct *mm)
+{
+	__s64 filep, anonp, shmemp;
+
+	if (!mm) {
+		r->seen = 1;
+		return;
+	}
+	filep = BPF_CORE_READ(mm, rss_stat[MM_FILEPAGES].count);
+	anonp = BPF_CORE_READ(mm, rss_stat[MM_ANONPAGES].count);
+	shmemp = BPF_CORE_READ(mm, rss_stat[MM_SHMEMPAGES].count);
+	r->members[MM_FILEPAGES] = filep > 0 ? (__u64)filep * obs_page_size : 0;
+	r->members[MM_ANONPAGES] = anonp > 0 ? (__u64)anonp * obs_page_size : 0;
+	r->members[MM_SHMEMPAGES] =
+		shmemp > 0 ? (__u64)shmemp * obs_page_size : 0;
+	r->seen = 1;
+}
+
+SEC("fexit/handle_mm_fault")
+int BPF_PROG(on_mm_fault, struct vm_area_struct *vma, unsigned long address,
+	     unsigned int flags, struct pt_regs *regs, vm_fault_t ret)
+{
+	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
+	struct mem_stats *s;
+
+	(void)vma;
+	(void)address;
+	(void)regs;
+	if (!is_target(tgid))
+		return 0;
+	if (ret & (VM_FAULT_OOM | VM_FAULT_SIGBUS | VM_FAULT_SIGSEGV |
+		   VM_FAULT_HWPOISON | VM_FAULT_HWPOISON_LARGE))
+		return 0;
+	if ((ret & VM_FAULT_RETRY) && !(ret & VM_FAULT_MAJOR))
+		return 0;
+	if ((flags & FAULT_FLAG_TRIED) && !(ret & VM_FAULT_MAJOR))
+		return 0;
+	s = tgid_mem(tgid);
+	if (!s)
+		return 0;
+	if (ret & VM_FAULT_MAJOR)
+		s->major_faults++;
+	else
+		s->minor_faults++;
+	return 0;
+}
+
+SEC("tracepoint/kmem/rss_stat")
+int on_rss_stat(struct trace_event_raw_rss_stat *ctx)
+{
+	__u32 tgid = bpf_get_current_pid_tgid() >> 32;
+	__u32 m = (__u32)ctx->member;
+	struct rss_stats *r;
+
+	if (!ctx->curr || !is_target(tgid))
+		return 0;
+	if (m >= RSS_MEMBERS || m == MM_SWAPENTS)
+		return 0;
+	r = tgid_rss(tgid);
+	if (!r)
+		return 0;
+	if (!r->seen) {
+		struct task_struct *task =
+			(struct task_struct *)bpf_get_current_task();
+
+		seed_rss_from_mm(r, BPF_CORE_READ(task, mm));
+	}
+	r->members[m] = ctx->size > 0 ? (__u64)ctx->size : 0;
+	r->seen = 1;
+	return 0;
+}
+
+SEC("iter/task")
+int seed_rss(struct bpf_iter__task *ctx)
+{
+	struct task_struct *task = ctx->task;
+	struct rss_stats *r;
+	__u32 tgid;
+
+	if (!task)
+		return 0;
+	tgid = task->tgid;
+	if (task->pid != tgid || !is_target(tgid))
+		return 0;
+	r = tgid_rss(tgid);
+	if (!r || r->seen)
+		return 0;
+	seed_rss_from_mm(r, task->mm);
 	return 0;
 }
