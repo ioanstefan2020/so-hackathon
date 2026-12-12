@@ -37,6 +37,24 @@ struct syscall_nr_stats {
 	__u64 max_epoch;
 };
 
+/*
+ * Scheduler counters of one process (D2.2), per CPU, keyed by tgid. Filled
+ * from sched_account() deltas. threads is a snapshot (signal->nr_threads):
+ * when summing CPUs, the copy with the newest threads_ts wins.
+ */
+struct sched_stats {
+	__u64 cpu_ns; /* completed on-CPU slices */
+	__u64 voluntary;
+	__u64 involuntary;
+	__u64 delay_ns; /* runnable delay */
+	__u64 delay_hist[SYSCALL_HIST_BUCKETS];
+	__u64 off_blocked_ns;
+	__u64 off_runnable_ns;
+	__u64 migrations;
+	__u64 threads;
+	__u64 threads_ts; /* 0: threads never seen */
+};
+
 enum observer_event_type {
 	/* A target forked a new process, which is now a target too. */
 	EV_TARGET_NEW = 1,

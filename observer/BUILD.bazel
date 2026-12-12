@@ -20,6 +20,7 @@ genrule(
     name = "observer_bpf_o",
     srcs = [
         "buckets.h",
+        "sched_account.h",
         "observer.bpf.c",
         "observer.h",
         ":vmlinux_h",
@@ -60,6 +61,7 @@ cc_binary(
 cc_library(
     name = "stats",
     srcs = [
+        "sched.c",
         "stats.c",
         "syscall_names.h",
         "syscall_top.c",
@@ -67,6 +69,8 @@ cc_library(
     hdrs = [
         "buckets.h",
         "observer.h",
+        "sched.h",
+        "sched_account.h",
         "stats.h",
         "syscall_top.h",
     ],
