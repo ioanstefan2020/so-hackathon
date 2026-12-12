@@ -58,9 +58,8 @@ static void test_delay_bucket_edges(void)
 		__u64 delay;
 		__u32 bucket;
 	} cases[] = {
-		{ 9999, 0 },	{ 10000, 1 },	  { 99999, 1 },
-		{ 100000, 2 },	{ 999999, 2 },	  { 1000000, 3 },
-		{ 9999999, 3 }, { 10000000, 4 },
+		{9999, 0},   {10000, 1},   {99999, 1},	 {100000, 2},
+		{999999, 2}, {1000000, 3}, {9999999, 3}, {10000000, 4},
 	};
 	unsigned int i;
 
@@ -321,8 +320,8 @@ static void test_interval_delta(void)
 	cur.threads = 5;
 	cur.threads_ts = 123;
 
-	sched_interval(&cur, &prev, 1500000000ULL, 1000000000ULL,
-		       1000000000ULL, &r);
+	sched_interval(&cur, &prev, 1500000000ULL, 1000000000ULL, 1000000000ULL,
+		       &r);
 	CHECK_EQ(r.cpu_time_ns, 1500000000ULL); /* cumulative */
 	CHECK(r.cpu_percent == 50.0);
 	CHECK_EQ(r.voluntary, 100);
