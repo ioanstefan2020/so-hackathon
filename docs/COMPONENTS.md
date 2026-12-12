@@ -171,7 +171,18 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 
 ## status page (I4.3): ⬜
 
-## plots (I5.1): ⬜
+## plots (I5.1): ✅
+- **What:** Deterministic stdlib SVG plotter (`tools/plot_results.py`, no matplotlib required) generating publication-ready, colorblind-safe (Okabe-Ito) charts from C1 observer JSONL streams.
+- **Run:**
+  - `python3 tools/plot_results.py results/*.json -o docs/img/`
+  - Optional scenario annotation overrides: `--noise-at SEC --fix-at SEC` (otherwise auto-detected from `wait_culprits`, `slow_wait`, or `runnable_delay_ms`/`msg.p99_us` spikes).
+- **Input:** One or more C1 JSONL files (ignores malformed lines and partial intervals `< 900 ms`; missing file → exit 2).
+- **Output:** Three deterministic SVG files in `-o DIR`:
+  - `syscall-histogram.svg`: 5-bucket syscall latency share (`<10µs`..`≥10ms`) per IPC, side by side per workload (`<rect class="bar" ...>` per bucket).
+  - `syscalls-over-time.svg`: `syscalls/s` over elapsed time per IPC, faceted by workload.
+  - `feed-scenario-latency.svg`: `msg p99 (µs)` and `runnable_delay_ms` over time with `noise start` and `fix` markers (renders `"no data"` cleanly when a metric or file has no samples).
+- **Limits:** Structured `<workload>-<ipc>-<role>` files use the `consumer` role (falling back to `producer`) for per-IPC comparisons; unpopulated `msg` fields render `"no data"` in the `msg p99` panel until D2.5 results are collected.
+- **Tests:** `tools/test.sh tests/py/test_plots.py` (no root).
 
 ## pitwall agent skill (I5.2): ⬜
 

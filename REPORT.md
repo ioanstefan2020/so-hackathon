@@ -25,6 +25,8 @@ Generated via `python3 tools/summarize_results.py results/*.json`:
 | market-data | consumer | – | – | – |
 | market-data | producer | – | – | – |
 
+![Syscalls/s Over Time by IPC](docs/img/syscalls-over-time.svg)
+
 ### Explanation
 
 _TODO (D5.1)._
@@ -55,6 +57,8 @@ _TODO (D5.1)._
 ## 3. How does the histogram change between `cpu-intensive` and `io-intensive`?
 
 ### Data
+
+![Syscall Duration Distribution by IPC and Workload](docs/img/syscall-histogram.svg)
 
 Full per-file summary (`python3 tools/summarize_results.py results/*.json`):
 
@@ -101,6 +105,9 @@ Each bonus feature implemented beyond the 6 core TODOs is indexed here (what it 
 4. **Memory & message latency (`D2.4`, `D2.5`):** minor/major page faults, RSS, and socket `msg` p50/p99/stale ratio.
 5. **Paced feed producers & scenario kit (`I1.3`, `I2.1`):** sustained workloads (`feed/`) and deterministic contention scenarios (`tools/scenario.sh`).
 6. **Plots & tool comparison (`I5.1`, `D5.1`):** `tools/plot_results.py` SVGs in `docs/img/`, observer overhead benchmark, and `strace`/`perf`/`bpftrace` comparison.
+
+![Feed Scenario: msg p99 and Runnable Delay Over Time](docs/img/feed-scenario-latency.svg)
+
 7. **Pitwall product (`I3.x`, `D3.x`, `I4.x`, `I5.2`, `I5.3`):** automated baseline learning, root-cause detectors, business impact estimation, safe reversible fixes with auto-undo, plain-language narrator, ntfy push + projector status page, and AI agent skill.
 
 ---
