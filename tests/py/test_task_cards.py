@@ -1,0 +1,41 @@
+"""The plan itself is tested: every task card must be well-formed."""
+
+import subprocess
+import sys
+import unittest
+
+from tests.helpers import ROOT
+
+sys.path.insert(0, str(ROOT / "tools"))
+import tasks  # noqa: E402
+
+
+class TaskCardsTest(unittest.TestCase):
+    def test_cards_validate(self):
+        self.assertEqual(tasks.validate(), [])
+
+    def test_every_owner_has_ready_work_or_is_done(self):
+        for owner in tasks.OWNERS:
+            mine = [c for c in tasks.all_cards() if c["owner"] == owner]
+            open_ = [c for c in mine if c["status"] != "done"]
+            if open_:
+                in_progress = [c for c in open_ if c["status"] == "in-progress"]
+                self.assertTrue(in_progress or tasks.ready_tasks(owner),
+                                f"{owner} has open tasks but none ready")
+
+    def test_skills_on_cards_exist(self):
+        known = {p.name for p in (ROOT / ".claude" / "skills").iterdir()}
+        # skills that come from plugins or Claude Code itself
+        known |= {"claude-api", "dataviz", "frontend-design", "c-review"}
+        for c in tasks.all_cards():
+            for s in c.get("skills", []):
+                self.assertIn(s, known, f"{c['id']}: unknown skill {s}")
+
+    def test_cli_list_runs(self):
+        out = subprocess.run([sys.executable, str(ROOT / "tools" / "tasks.py"), "list"],
+                             capture_output=True, text=True, check=True)
+        self.assertIn("D1.1", out.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

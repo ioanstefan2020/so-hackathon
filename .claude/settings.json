@@ -9,5 +9,19 @@
   },
   "enabledPlugins": {
     "c-review@trailofbits": true
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/tools/agent-sync.sh pull --session-start 2>/dev/null || true",
+            "timeout": 60,
+            "statusMessage": "Syncing with origin/main"
+          }
+        ]
+      }
+    ]
   }
 }

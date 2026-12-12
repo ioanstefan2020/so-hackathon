@@ -1,0 +1,17 @@
+# C unit tests. One cc_test per test_*.c file; the target name is the file
+# name without .c, so `tools/test.sh tests/c/test_x.c` runs //tests/c:test_x.
+# Add your test here in the same commit as the test file (lock-tests commits
+# this BUILD file together with the tests).
+
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+
+cc_library(
+    name = "check",
+    hdrs = ["check.h"],
+)
+
+cc_test(
+    name = "test_harness",
+    srcs = ["test_harness.c"],
+    deps = [":check"],
+)

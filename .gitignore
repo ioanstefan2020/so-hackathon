@@ -7,3 +7,12 @@ updates.log
 # Local tooling output
 compile_commands.json
 .cache/
+
+# Per-person, never shared
+.team-member
+.env
+.env.*
+.claude/settings.local.json
+
+# Python bytecode
+__pycache__/
