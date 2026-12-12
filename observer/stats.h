@@ -10,6 +10,7 @@
 #include <linux/types.h>
 
 #include "observer.h"
+#include "syscall_top.h"
 
 /* What a sample line says besides the counters. */
 struct sample_meta {
@@ -38,5 +39,29 @@ __u64 stats_syscall_count(const struct syscall_stats *s);
  */
 int format_sample(char *buf, size_t len, const struct sample_meta *m,
 		  const struct syscall_stats *s);
+
+/*
+ * format_sample() plus "syscalls_top" (ntop entries, already sorted).
+ * ntop < 0 leaves the key out (not measured); 0 gives [].
+ */
+int format_sample_top(char *buf, size_t len, const struct sample_meta *m,
+		      const struct syscall_stats *s,
+		      const struct sc_top_entry *top, int ntop);
+
+/*
+ * C1 "observer_start" line. pid is pids[0]; kernel is JSON-escaped.
+ * Returns the length, -EINVAL if npids < 1, or -ENOSPC if it doesn't fit.
+ */
+int format_observer_start(char *buf, size_t len, long long ts_ms,
+			  const int *pids, int npids, unsigned int interval_ms,
+			  const char *kernel);
+
+/*
+ * C1 "target_exit" line. exit_code < 0 means unknown (key left out);
+ * signal > 0 adds "signal" (exit_code is then 128 + signal by convention).
+ * Returns the length or -ENOSPC.
+ */
+int format_target_exit(char *buf, size_t len, long long ts_ms, int pid,
+		       int exit_code, int signal);
 
 #endif /* OBSERVER_STATS_H */

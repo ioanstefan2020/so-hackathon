@@ -139,7 +139,8 @@ static void test_sum_percpu(int ncpus)
 		fill(&percpu[cpu], (__u64)cpu * 100);
 		expect_base += (__u64)cpu * 100;
 	}
-	memset(&total, 0xff, sizeof(total)); /* must be overwritten, not added */
+	memset(&total, 0xff,
+	       sizeof(total)); /* must be overwritten, not added */
 	stats_sum_percpu(percpu, ncpus, &total);
 
 	{

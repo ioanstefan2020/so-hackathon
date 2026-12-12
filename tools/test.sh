@@ -84,7 +84,9 @@ if [ $integration -eq 1 ]; then
 	fi
 	# Build as the invoking user so bazel-out isn't owned by root.
 	if [ -n "${SUDO_USER:-}" ]; then
-		sudo -u "$SUDO_USER" env PATH="$PATH" bazel build //... >/dev/null || exit 1
+		# sudo resets PATH (secure_path), so use the user's login shell
+		# to find bazel (often in ~/.local/bin).
+		sudo -u "$SUDO_USER" bash -lc "cd '$root' && bazel build //..." >/dev/null || exit 1
 	fi
 	echo "== Integration tests (${#int_files[@]})"
 	python3 -m unittest "${int_files[@]}" || status=1

@@ -33,3 +33,21 @@ cc_test(
         "//observer:cli",
     ],
 )
+
+cc_test(
+    name = "test_events",
+    srcs = ["test_events.c"],
+    deps = [
+        ":check",
+        "//observer:stats",
+    ],
+)
+
+cc_test(
+    name = "test_syscall_top",
+    srcs = ["test_syscall_top.c"],
+    deps = [
+        ":check",
+        "//observer:stats",
+    ],
+)
