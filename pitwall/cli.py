@@ -5,11 +5,21 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
+from pitwall.channels.ntfy import (
+    DEFAULT_SERVER,
+    NtfyChannel,
+    load_or_create_topic,
+    subscribe_url,
+)
+from pitwall.channels.terminal import write_card
 from pitwall.engine import Engine, EngineContext, diagnose_file, findings_to_dicts
-from pitwall.output.terminal import format_finding
+from pitwall.narrator import narrate
 from pitwall.reader import ReaderStats, iter_records, read_observer
 
 
@@ -28,7 +38,28 @@ def _build_parser() -> argparse.ArgumentParser:
     watch.add_argument("--pid", type=int, help="target pid to attach observer to")
     watch.add_argument("--observer", default="bazel-bin/observer/observer", help="observer binary")
     watch.add_argument("--audience", choices=("trader", "ops", "dev"), default="ops")
+    watch.add_argument(
+        "--push",
+        nargs="?",
+        const="__saved__",
+        default=None,
+        metavar="TOPIC",
+        help="push alerts to ntfy topic (uses saved setup-push topic if omitted)",
+    )
+    watch.add_argument(
+        "--ntfy-server",
+        default=os.environ.get("PITWALL_NTFY_SERVER", DEFAULT_SERVER),
+        help="ntfy server URL (default: https://ntfy.sh)",
+    )
     watch.add_argument("cmd", nargs=argparse.REMAINDER, help="optional '-- CMD...' to launch")
+
+    setup_push = sub.add_parser("setup-push", help="create/show ntfy phone & watch push topic")
+    setup_push.add_argument(
+        "--server",
+        default=os.environ.get("PITWALL_NTFY_SERVER", DEFAULT_SERVER),
+        help="ntfy server URL (default: https://ntfy.sh)",
+    )
+    setup_push.add_argument("--new", action="store_true", help="generate a fresh random topic")
 
     fix = sub.add_parser("fix", help="apply or undo a fix (coming in D4.1)")
     fix.add_argument("rest", nargs=argparse.REMAINDER)
@@ -56,16 +87,57 @@ def _cmd_diagnose(args: argparse.Namespace) -> int:
         print("All clear: no issues detected.")
     else:
         for f in findings:
-            print(format_finding(f))
+            write_card(narrate(f, audience=args.audience))
     return 0
+
+
+def _cmd_setup_push(args: argparse.Namespace) -> int:
+    topic, created = load_or_create_topic(reset=args.new)
+    url = subscribe_url(topic, server=args.server)
+    status = "Created new" if created else "Using existing"
+    print(f"{status} Pitwall push topic: {topic}")
+    print(f"Subscribe URL (QR-able): {url}")
+    print("Phone & smartwatch setup:")
+    print("  1. Install the ntfy app (iOS/Android) and subscribe to the URL/topic above.")
+    print("  2. Enable ntfy notifications in your smartwatch companion app to mirror alerts to your wrist.")
+    print(f"  3. Run: python3 -m pitwall watch --push {topic} ...")
+    qrencode = shutil.which("qrencode")
+    if qrencode:
+        proc = subprocess.run(
+            [qrencode, "-t", "ANSIUTF8", url],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            print(proc.stdout, end="")
+    return 0
+
+
+def _make_push_channel(args: argparse.Namespace) -> NtfyChannel | None:
+    if args.push is None:
+        return None
+    if args.push == "__saved__":
+        topic, _ = load_or_create_topic()
+    else:
+        topic = args.push
+    return NtfyChannel(topic, server=args.ntfy_server)
+
+
+def _emit_finding(finding, audience: str, push: NtfyChannel | None) -> None:
+    msg = narrate(finding, audience=audience)
+    write_card(msg)
+    if push is not None:
+        push.send(msg)
 
 
 def _cmd_watch(args: argparse.Namespace) -> int:
     eng = Engine(ctx=EngineContext())
+    push = _make_push_channel(args)
     if args.stdin:
         for rec in iter_records(sys.stdin):
             for f in eng.process(rec):
-                print(format_finding(f), flush=True)
+                _emit_finding(f, args.audience, push)
         return 0
 
     cmd_tail = list(args.cmd)
@@ -82,7 +154,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
     try:
         for rec in read_observer(obs_cmd):
             for f in eng.process(rec):
-                print(format_finding(f), flush=True)
+                _emit_finding(f, args.audience, push)
     except FileNotFoundError:
         print(f"error: observer binary not found: {args.observer}", file=sys.stderr)
         return 2
@@ -101,6 +173,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_diagnose(args)
     if args.command == "watch":
         return _cmd_watch(args)
+    if args.command == "setup-push":
+        return _cmd_setup_push(args)
     if args.command == "fix":
         print("pitwall fix: coming in D4.1")
         return 0
