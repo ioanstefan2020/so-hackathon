@@ -41,9 +41,22 @@ fi
 
 # VOLATILE: libbpf requires 'const volatile' globals and signal handlers
 # need 'volatile sig_atomic_t', so this warning is always a false positive.
+# SPLIT_STRING in tests/: expected JSON is split across lines on purpose,
+# to keep it readable.
 echo "== checkpatch"
-if ! tools/checkpatch/checkpatch.pl --no-tree --terse --show-types \
-	--ignore VOLATILE,FILE_PATH_CHANGES -f "${files[@]}"; then
+code=() tests=()
+for f in "${files[@]}"; do
+	case $f in tests/*) tests+=("$f") ;; *) code+=("$f") ;; esac
+done
+checkpatch() {
+	tools/checkpatch/checkpatch.pl --no-tree --terse --show-types "$@"
+}
+if [ ${#code[@]} -gt 0 ] &&
+	! checkpatch --ignore VOLATILE,FILE_PATH_CHANGES -f "${code[@]}"; then
+	status=1
+fi
+if [ ${#tests[@]} -gt 0 ] &&
+	! checkpatch --ignore VOLATILE,FILE_PATH_CHANGES,SPLIT_STRING -f "${tests[@]}"; then
 	status=1
 fi
 

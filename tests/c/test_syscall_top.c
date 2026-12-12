@@ -10,11 +10,14 @@
 #include "observer/stats.h"
 #include "observer/syscall_top.h"
 
-static struct sc_top_entry E(__u32 nr, __u64 count, __u64 total_ns) {
-	struct sc_top_entry e = {
-		.nr = nr, .count = count, .total_ns = total_ns};
+/* clang-format off */
+static struct sc_top_entry E(__u32 nr, __u64 count, __u64 total_ns)
+{
+	struct sc_top_entry e = { .nr = nr, .count = count,
+				  .total_ns = total_ns };
 	return e;
 }
+/* clang-format on */
 
 static void
 test_top_orders_by_total_time(void)
