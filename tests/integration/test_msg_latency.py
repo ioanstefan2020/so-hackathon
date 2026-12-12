@@ -17,6 +17,7 @@ from tests.helpers import ROOT, needs_root, read_jsonl
 
 OBSERVER = ROOT / "bazel-bin" / "observer" / "observer"
 SCENARIO = ROOT / "tools" / "scenario.sh"
+GEN = ROOT / "bazel-bin" / "tests" / "fixtures" / "gen" / "syscall-gen"
 
 
 def as_sudo_user():
@@ -61,6 +62,7 @@ def run_msg_scenario(name, ipc, observe_s, noise_at=2, msg_layout=None):
         start_new_session=True,
         **as_sudo_user(),
     )
+    extra_noise = None
     try:
         info = json.loads(sc.stdout.readline())
         cmd = [str(OBSERVER), "-d", str(observe_s)]
@@ -81,10 +83,34 @@ def run_msg_scenario(name, ipc, observe_s, noise_at=2, msg_layout=None):
                 other_cpu = 0 if info["cpu"] != 0 else 1
                 os.sched_setaffinity(info["producer"], {other_cpu})
             os.setpriority(os.PRIO_PROCESS, noise["noise"], -20)
+            extra_noise = subprocess.Popen(
+                [
+                    "nice",
+                    "-n",
+                    "-20",
+                    str(GEN),
+                    "--kind",
+                    "spin",
+                    "--threads",
+                    "2",
+                    "--pin",
+                    str(info["cpu"]),
+                    "--comm",
+                    "backup-job",
+                    "--duration",
+                    str(duration),
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
             noise_ms = time.time() * 1000
         out, err = obs.communicate(timeout=observe_s + 30)
         assert obs.returncode == 0, f"observer exit {obs.returncode}: {err}"
     finally:
+        if extra_noise is not None:
+            if extra_noise.poll() is None:
+                extra_noise.terminate()
+            extra_noise.wait(timeout=15)
         if sc.poll() is None:
             os.killpg(sc.pid, signal.SIGTERM)
         sc.wait(timeout=15)
