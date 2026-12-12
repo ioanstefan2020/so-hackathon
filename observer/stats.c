@@ -114,6 +114,15 @@ int format_sample_full(char *buf, size_t len, const struct sample_meta *m,
 		       const struct sc_top_entry *top, int ntop,
 		       const struct sched_report *sched)
 {
+	return format_sample_all(buf, len, m, s, top, ntop, sched, NULL, -1);
+}
+
+int format_sample_all(char *buf, size_t len, const struct sample_meta *m,
+		      const struct syscall_stats *s,
+		      const struct sc_top_entry *top, int ntop,
+		      const struct sched_report *sched,
+		      const struct culprit_entry *culprits, int nculprits)
+{
 	size_t off = 0;
 	int b;
 
@@ -148,6 +157,8 @@ int format_sample_full(char *buf, size_t len, const struct sample_meta *m,
 		return -ENOSPC;
 	if (sched && sched_append_json(buf, len, &off, sched))
 		return -ENOSPC;
+	(void)culprits; /* TODO(D2.3) */
+	(void)nculprits;
 	if (append(buf, len, &off, "}\n"))
 		return -ENOSPC;
 	return (int)off;
@@ -163,8 +174,7 @@ static int append_head(char *buf, size_t len, size_t *off, long long ts_ms,
 	       append(buf, len, off, "\"event\":\"%s\",\"pid\":%d", event, pid);
 }
 
-/* Append s as a JSON string (with quotes), escaping as needed. */
-static int append_json_str(char *buf, size_t len, size_t *off, const char *s)
+int json_append_str(char *buf, size_t len, size_t *off, const char *s)
 {
 	const unsigned char *c;
 
@@ -204,7 +214,7 @@ int format_observer_start(char *buf, size_t len, long long ts_ms,
 			return -ENOSPC;
 	if (append(buf, len, &off,
 		   "],\"interval_ms\":%u,\"kernel\":", interval_ms) ||
-	    append_json_str(buf, len, &off, kernel) ||
+	    json_append_str(buf, len, &off, kernel) ||
 	    append(buf, len, &off, "}\n"))
 		return -ENOSPC;
 	return (int)off;

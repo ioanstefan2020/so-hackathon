@@ -55,20 +55,40 @@ struct sched_stats {
 	__u64 threads_ts; /* 0: threads never seen */
 };
 
+/* Wait culprits (D2.3): key of the culprits map (per CPU). */
+struct culprit_key {
+	__u32 tgid;    /* the waiting target */
+	__u32 culprit; /* process that held the CPU; == tgid: self-contention */
+};
+
+struct culprit_stats {
+	__u64 wait_ns; /* target wait charged to the culprit on this CPU */
+	__u64 waits;   /* waits it took part in */
+	char comm[OBSERVER_COMM_LEN]; /* NUL-terminated */
+};
+
 enum observer_event_type {
 	/* A target forked a new process, which is now a target too. */
 	EV_TARGET_NEW = 1,
 	/* The last thread of a target exited. */
 	EV_TARGET_EXIT = 2,
+	/* A target thread waited for a CPU longer than slow_wait_ns. */
+	EV_SLOW_WAIT = 3,
 };
 
 /* Ring buffer record, kernel -> user space. */
 struct observer_event {
-	__u32 type;	   /* enum observer_event_type */
-	__u32 pid;	   /* tgid */
-	__u32 ppid;	   /* EV_TARGET_NEW: parent tgid */
-	__s32 exit_status; /* EV_TARGET_EXIT: raw task->exit_code */
-	char comm[OBSERVER_COMM_LEN];
+	__u32 type;		      /* enum observer_event_type */
+	__u32 pid;		      /* tgid */
+	__u32 ppid;		      /* EV_TARGET_NEW: parent tgid */
+	__s32 exit_status;	      /* EV_TARGET_EXIT: raw task->exit_code */
+	char comm[OBSERVER_COMM_LEN]; /* EV_SLOW_WAIT: the culprit's */
+	/* EV_SLOW_WAIT only: */
+	__u32 tid;
+	__u32 cpu;
+	__u64 wait_ns;
+	__u32 culprit; /* tgid; 0: none found */
+	__u32 pad;
 };
 
 #endif /* OBSERVER_H */
