@@ -284,8 +284,9 @@ def validate_finding(d: Any) -> list[str]:
             errs.append("'impact' must be object or null")
         else:
             _check_num(imp, "delay_ms_per_s", errs, min_val=0.0)
-            _check_num(imp, "stale_ratio", errs, min_val=0.0, max_val=1.0)
-            _check_num(imp, "est_cost_per_hour", errs, min_val=0.0)
+            # absent when there is no per-message data (D3.3)
+            _check_num(imp, "stale_ratio", errs, min_val=0.0, max_val=1.0, required=False)
+            _check_num(imp, "est_cost_per_hour", errs, min_val=0.0, required=False)
             _check_str(imp, "currency", errs, non_empty=True)
             _check_str(imp, "assumption", errs, non_empty=True)
 

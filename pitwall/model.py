@@ -147,8 +147,9 @@ class Impact:
     """Estimated latency and business cost attached by the impact model (D3.3)."""
 
     delay_ms_per_s: float
-    stale_ratio: float
-    est_cost_per_hour: float
+    # None when there is no per-message data (msg): not measured, never 0.
+    stale_ratio: float | None = None
+    est_cost_per_hour: float | None = None
     currency: str = "USD"
     assumption: str = ""
 
@@ -189,5 +190,5 @@ class Finding:
         if self.culprit is not None:
             d["culprit"] = asdict(self.culprit)
         if self.impact is not None:
-            d["impact"] = asdict(self.impact)
+            d["impact"] = {k: v for k, v in asdict(self.impact).items() if v is not None}
         return d
