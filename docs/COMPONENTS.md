@@ -311,7 +311,27 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 - **Limits:** Network timeout is 5 s; `send()` returns `False` on failure so an offline venue or blocked Wi-Fi never interrupts terminal or web output. `watch --push` sends outbound alerts today; the live reply-to-fixer loop is wired in `I5.3` once `D4.1`/`D4.2` land.
 - **Tests:** `tools/test.sh tests/py/test_channels.py` (no root; uses in-thread `http.server`).
 
-## status page (I4.3): ⬜
+## status page (I4.3): ✅
+- **What:** Projector-readable single-page web status UI (`pitwall/web/`: `server.py` + self-contained `index.html`, stdlib `http.server` + Server-Sent Events, zero build step and zero CDN). Shows the headline status (**All clear** / **Slowing down** / **Fixing…** / **Fixed**) with matching background palette, the current C3 message, action buttons (`POST /action`), and a 2-minute inline SVG latency sparkline.
+- **Run / API:**
+  - CLI: `python3 -m pitwall watch --web 8080 --stdin` (or `--pid PID` / `-- CMD...`) → opens `http://127.0.0.1:8080/`
+  - Python API:
+    ```python
+    from pitwall.web import StatusServer, StatusStore
+    with StatusServer(port=8080, on_action=lambda act, fid: ...) as srv:
+        srv.store.record_latency(ts_ms, value_ms, metric_label="msg p99")
+        srv.store.set_message(c3_msg, why=why_text)
+    ```
+- **Input:** `StatusStore` updates (`record_latency` over the last 120 s, `set_message`, `set_fixing`, `set_why`, `clear`) and `POST /action` JSON `{"action": "apply"|"why"|"snooze"|"undo", "finding_id": "..."}`.
+- **Output:**
+  - `GET /`: self-contained HTML page (`#app`), screenshot at [docs/img/status-page.png](img/status-page.png).
+  - `GET /events`: `text/event-stream` pushing JSON snapshots on every change:
+    ```json
+    {"status": "slowing_down", "status_label": "Slowing down", "message": {"v": 1, "finding_id": "cpu_contention:4242:1765300021000", "audience": "trader", "title": "Your price feed is 310 ms behind", "body": "...", "actions": [{"label": "Fix it", "action": "apply"}], "severity": "warn"}, "why": "...", "metric_label": "msg p99", "latency_ms": [{"ts_ms": 1765300000000, "value_ms": 0.04}]}
+    ```
+  - `POST /action`: `202` on accepted current finding, `400` on invalid JSON/unknown action, `409` on missing/stale `finding_id`; all unknown GET paths (including `/../../etc/passwd`) return `404`.
+- **Limits:** Binds `127.0.0.1` by default (`StatusServer(host=...)` configurable); `watch --web` pushes live latency and findings today, while wiring `on_action` into the fixer/verifier loop completes in `I5.3` once `D4.1`/`D4.2` land.
+- **Tests:** `tools/test.sh tests/py/test_web.py` (no root).
 
 ## plots (I5.1): ✅
 - **What:** Deterministic stdlib SVG plotter (`tools/plot_results.py`, no matplotlib required) generating publication-ready, colorblind-safe (Okabe-Ito) charts from C1 observer JSONL streams.
