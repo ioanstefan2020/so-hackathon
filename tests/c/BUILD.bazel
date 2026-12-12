@@ -24,3 +24,12 @@ cc_test(
         "//observer:stats",
     ],
 )
+
+cc_test(
+    name = "test_cli",
+    srcs = ["test_cli.c"],
+    deps = [
+        ":check",
+        "//observer:cli",
+    ],
+)
