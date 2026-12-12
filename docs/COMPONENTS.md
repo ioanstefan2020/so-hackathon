@@ -155,10 +155,14 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 
 ## baseline (D3.1): ⬜
 
-## detectors (D3.2, I3.2): ⬜
+## detectors (D3.2, I3.2): 🚧 (I3.2 done: `syscall_storm`, `fsync_per_message`; D3.2 core detectors pending)
 
 | kind | fires when | fix | owner |
 |---|---|---|---|
+| `syscall_storm` | 3 samples with `syscalls_per_s` > 5× baseline (`syscalls_per_s` or `syscall_count`) and > 20,000/s, >50% `<10µs`, top syscall in `write`/`read`/`sendto`/`recvfrom` | `advice_only`: batch small writes (`writev` / larger buffers) | ioan |
+| `fsync_per_message` | 3 samples with `fsync`/`fdatasync` in `syscalls_top` at count ≥ 0.5× `msg.count` (or ≥ 200/s) and total time > 30% of interval | `advice_only`: group commit (`fsync` every N messages or 5 ms) | ioan |
+
+- **Tests:** `tools/test.sh tests/py/test_detectors_simple.py` (no root).
 
 ## impact (D3.3): ⬜
 
