@@ -104,7 +104,11 @@ if [ "$role" = consumer ]; then
 		done
 	fi
 
-	"$observer_bin" -o "$out" -- "$consumer_bin" >/dev/null
+	obs_extra=()
+	if [ "$ipc" = net ] || [ "$ipc" = unix ]; then
+		obs_extra=(--msg-layout "$ipc")
+	fi
+	"$observer_bin" "${obs_extra[@]}" -o "$out" -- "$consumer_bin" >/dev/null
 	wait "$producer_pid" || true
 else
 	"$observer_bin" -o "$out" -- "$producer_bin" --rate "$rate" --duration "$duration" --file "$data_file" --loop >/dev/null &

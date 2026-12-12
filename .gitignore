@@ -16,3 +16,7 @@ compile_commands.json
 
 # Python bytecode
 __pycache__/
+
+# Local non-overwriting run output and submission archive
+run-output/
+25_Ioan_David.zip

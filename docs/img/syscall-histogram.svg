@@ -24,15 +24,14 @@
 <line x1="80.0" y1="308.0" x2="492.0" y2="308.0" stroke="#94A3B8" stroke-width="1.2"/>
 <text x="121.2" y="326.0" font-size="10.5" fill="#0F172A" text-anchor="middle">&lt;10µs</text>
 <rect class="bar" data-workload="cpu-intensive" data-ipc="shm" data-bucket="&lt;10µs" x="93.2" y="308.0" width="16.7" height="0.0" rx="2" fill="#0072B2"/>
-<rect class="bar" data-workload="cpu-intensive" data-ipc="unix" data-bucket="&lt;10µs" x="112.9" y="233.6" width="16.7" height="74.4" rx="2" fill="#E69F00"/>
-<text x="121.2" y="229.6" font-size="9" fill="#475569" text-anchor="middle">40</text>
-<rect class="bar" data-workload="cpu-intensive" data-ipc="net" data-bucket="&lt;10µs" x="132.5" y="122.2" width="16.7" height="185.8" rx="2" fill="#009E73"/>
-<text x="140.9" y="118.2" font-size="9" fill="#475569" text-anchor="middle">100</text>
+<rect class="bar" data-workload="cpu-intensive" data-ipc="unix" data-bucket="&lt;10µs" x="112.9" y="308.0" width="16.7" height="0.0" rx="2" fill="#E69F00"/>
+<rect class="bar" data-workload="cpu-intensive" data-ipc="net" data-bucket="&lt;10µs" x="132.5" y="122.4" width="16.7" height="185.6" rx="2" fill="#009E73"/>
+<text x="140.9" y="118.4" font-size="9" fill="#475569" text-anchor="middle">100</text>
 <text x="203.6" y="326.0" font-size="10.5" fill="#0F172A" text-anchor="middle">&lt;100µs</text>
 <rect class="bar" data-workload="cpu-intensive" data-ipc="shm" data-bucket="&lt;100µs" x="175.6" y="308.0" width="16.7" height="0.0" rx="2" fill="#0072B2"/>
-<rect class="bar" data-workload="cpu-intensive" data-ipc="unix" data-bucket="&lt;100µs" x="195.3" y="196.4" width="16.7" height="111.6" rx="2" fill="#E69F00"/>
-<text x="203.6" y="192.4" font-size="9" fill="#475569" text-anchor="middle">60</text>
-<rect class="bar" data-workload="cpu-intensive" data-ipc="net" data-bucket="&lt;100µs" x="214.9" y="307.8" width="16.7" height="0.2" rx="2" fill="#009E73"/>
+<rect class="bar" data-workload="cpu-intensive" data-ipc="unix" data-bucket="&lt;100µs" x="195.3" y="122.0" width="16.7" height="186.0" rx="2" fill="#E69F00"/>
+<text x="203.6" y="118.0" font-size="9" fill="#475569" text-anchor="middle">100</text>
+<rect class="bar" data-workload="cpu-intensive" data-ipc="net" data-bucket="&lt;100µs" x="214.9" y="307.6" width="16.7" height="0.4" rx="2" fill="#009E73"/>
 <text x="286.0" y="326.0" font-size="10.5" fill="#0F172A" text-anchor="middle">&lt;1ms</text>
 <rect class="bar" data-workload="cpu-intensive" data-ipc="shm" data-bucket="&lt;1ms" x="258.0" y="308.0" width="16.7" height="0.0" rx="2" fill="#0072B2"/>
 <rect class="bar" data-workload="cpu-intensive" data-ipc="unix" data-bucket="&lt;1ms" x="277.7" y="308.0" width="16.7" height="0.0" rx="2" fill="#E69F00"/>
@@ -60,34 +59,34 @@
 <text x="576.0" y="126.0" font-size="10" fill="#475569" text-anchor="end">100%</text>
 <line x1="584.0" y1="308.0" x2="996.0" y2="308.0" stroke="#94A3B8" stroke-width="1.2"/>
 <text x="625.2" y="326.0" font-size="10.5" fill="#0F172A" text-anchor="middle">&lt;10µs</text>
-<rect class="bar" data-workload="io-intensive" data-ipc="shm" data-bucket="&lt;10µs" x="597.2" y="244.9" width="16.7" height="63.1" rx="2" fill="#0072B2"/>
-<text x="605.5" y="240.9" font-size="9" fill="#475569" text-anchor="middle">34</text>
-<rect class="bar" data-workload="io-intensive" data-ipc="unix" data-bucket="&lt;10µs" x="616.9" y="246.9" width="16.7" height="61.1" rx="2" fill="#E69F00"/>
-<text x="625.2" y="242.9" font-size="9" fill="#475569" text-anchor="middle">33</text>
-<rect class="bar" data-workload="io-intensive" data-ipc="net" data-bucket="&lt;10µs" x="636.5" y="242.7" width="16.7" height="65.3" rx="2" fill="#009E73"/>
-<text x="644.9" y="238.7" font-size="9" fill="#475569" text-anchor="middle">35</text>
+<rect class="bar" data-workload="io-intensive" data-ipc="shm" data-bucket="&lt;10µs" x="597.2" y="241.8" width="16.7" height="66.2" rx="2" fill="#0072B2"/>
+<text x="605.5" y="237.8" font-size="9" fill="#475569" text-anchor="middle">36</text>
+<rect class="bar" data-workload="io-intensive" data-ipc="unix" data-bucket="&lt;10µs" x="616.9" y="247.2" width="16.7" height="60.8" rx="2" fill="#E69F00"/>
+<text x="625.2" y="243.2" font-size="9" fill="#475569" text-anchor="middle">33</text>
+<rect class="bar" data-workload="io-intensive" data-ipc="net" data-bucket="&lt;10µs" x="636.5" y="244.3" width="16.7" height="63.7" rx="2" fill="#009E73"/>
+<text x="644.9" y="240.3" font-size="9" fill="#475569" text-anchor="middle">34</text>
 <text x="707.6" y="326.0" font-size="10.5" fill="#0F172A" text-anchor="middle">&lt;100µs</text>
-<rect class="bar" data-workload="io-intensive" data-ipc="shm" data-bucket="&lt;100µs" x="679.6" y="247.3" width="16.7" height="60.7" rx="2" fill="#0072B2"/>
-<text x="687.9" y="243.3" font-size="9" fill="#475569" text-anchor="middle">33</text>
-<rect class="bar" data-workload="io-intensive" data-ipc="unix" data-bucket="&lt;100µs" x="699.3" y="245.1" width="16.7" height="62.9" rx="2" fill="#E69F00"/>
-<text x="707.6" y="241.1" font-size="9" fill="#475569" text-anchor="middle">34</text>
-<rect class="bar" data-workload="io-intensive" data-ipc="net" data-bucket="&lt;100µs" x="718.9" y="249.6" width="16.7" height="58.4" rx="2" fill="#009E73"/>
-<text x="727.3" y="245.6" font-size="9" fill="#475569" text-anchor="middle">31</text>
+<rect class="bar" data-workload="io-intensive" data-ipc="shm" data-bucket="&lt;100µs" x="679.6" y="250.3" width="16.7" height="57.7" rx="2" fill="#0072B2"/>
+<text x="687.9" y="246.3" font-size="9" fill="#475569" text-anchor="middle">31</text>
+<rect class="bar" data-workload="io-intensive" data-ipc="unix" data-bucket="&lt;100µs" x="699.3" y="245.0" width="16.7" height="63.0" rx="2" fill="#E69F00"/>
+<text x="707.6" y="241.0" font-size="9" fill="#475569" text-anchor="middle">34</text>
+<rect class="bar" data-workload="io-intensive" data-ipc="net" data-bucket="&lt;100µs" x="718.9" y="247.8" width="16.7" height="60.2" rx="2" fill="#009E73"/>
+<text x="727.3" y="243.8" font-size="9" fill="#475569" text-anchor="middle">32</text>
 <text x="790.0" y="326.0" font-size="10.5" fill="#0F172A" text-anchor="middle">&lt;1ms</text>
-<rect class="bar" data-workload="io-intensive" data-ipc="shm" data-bucket="&lt;1ms" x="762.0" y="307.6" width="16.7" height="0.4" rx="2" fill="#0072B2"/>
-<rect class="bar" data-workload="io-intensive" data-ipc="unix" data-bucket="&lt;1ms" x="781.7" y="307.9" width="16.7" height="0.1" rx="2" fill="#E69F00"/>
-<rect class="bar" data-workload="io-intensive" data-ipc="net" data-bucket="&lt;1ms" x="801.3" y="307.6" width="16.7" height="0.4" rx="2" fill="#009E73"/>
+<rect class="bar" data-workload="io-intensive" data-ipc="shm" data-bucket="&lt;1ms" x="762.0" y="307.7" width="16.7" height="0.3" rx="2" fill="#0072B2"/>
+<rect class="bar" data-workload="io-intensive" data-ipc="unix" data-bucket="&lt;1ms" x="781.7" y="307.7" width="16.7" height="0.3" rx="2" fill="#E69F00"/>
+<rect class="bar" data-workload="io-intensive" data-ipc="net" data-bucket="&lt;1ms" x="801.3" y="307.8" width="16.7" height="0.2" rx="2" fill="#009E73"/>
 <text x="872.4" y="326.0" font-size="10.5" fill="#0F172A" text-anchor="middle">&lt;10ms</text>
-<rect class="bar" data-workload="io-intensive" data-ipc="shm" data-bucket="&lt;10ms" x="844.4" y="248.3" width="16.7" height="59.7" rx="2" fill="#0072B2"/>
-<text x="852.7" y="244.3" font-size="9" fill="#475569" text-anchor="middle">32</text>
-<rect class="bar" data-workload="io-intensive" data-ipc="unix" data-bucket="&lt;10ms" x="864.1" y="247.3" width="16.7" height="60.7" rx="2" fill="#E69F00"/>
-<text x="872.4" y="243.3" font-size="9" fill="#475569" text-anchor="middle">33</text>
-<rect class="bar" data-workload="io-intensive" data-ipc="net" data-bucket="&lt;10ms" x="883.7" y="246.9" width="16.7" height="61.1" rx="2" fill="#009E73"/>
-<text x="892.1" y="242.9" font-size="9" fill="#475569" text-anchor="middle">33</text>
+<rect class="bar" data-workload="io-intensive" data-ipc="shm" data-bucket="&lt;10ms" x="844.4" y="247.9" width="16.7" height="60.1" rx="2" fill="#0072B2"/>
+<text x="852.7" y="243.9" font-size="9" fill="#475569" text-anchor="middle">32</text>
+<rect class="bar" data-workload="io-intensive" data-ipc="unix" data-bucket="&lt;10ms" x="864.1" y="247.2" width="16.7" height="60.8" rx="2" fill="#E69F00"/>
+<text x="872.4" y="243.2" font-size="9" fill="#475569" text-anchor="middle">33</text>
+<rect class="bar" data-workload="io-intensive" data-ipc="net" data-bucket="&lt;10ms" x="883.7" y="246.8" width="16.7" height="61.2" rx="2" fill="#009E73"/>
+<text x="892.1" y="242.8" font-size="9" fill="#475569" text-anchor="middle">33</text>
 <text x="954.8" y="326.0" font-size="10.5" fill="#0F172A" text-anchor="middle">≥10ms</text>
-<rect class="bar" data-workload="io-intensive" data-ipc="shm" data-bucket="≥10ms" x="926.8" y="305.9" width="16.7" height="2.1" rx="2" fill="#0072B2"/>
-<rect class="bar" data-workload="io-intensive" data-ipc="unix" data-bucket="≥10ms" x="946.5" y="306.8" width="16.7" height="1.2" rx="2" fill="#E69F00"/>
-<rect class="bar" data-workload="io-intensive" data-ipc="net" data-bucket="≥10ms" x="966.1" y="307.3" width="16.7" height="0.7" rx="2" fill="#009E73"/>
+<rect class="bar" data-workload="io-intensive" data-ipc="shm" data-bucket="≥10ms" x="926.8" y="306.3" width="16.7" height="1.7" rx="2" fill="#0072B2"/>
+<rect class="bar" data-workload="io-intensive" data-ipc="unix" data-bucket="≥10ms" x="946.5" y="307.0" width="16.7" height="1.0" rx="2" fill="#E69F00"/>
+<rect class="bar" data-workload="io-intensive" data-ipc="net" data-bucket="≥10ms" x="966.1" y="307.4" width="16.7" height="0.6" rx="2" fill="#009E73"/>
 <text x="790.0" y="344.0" font-size="10.5" fill="#475569" text-anchor="middle">syscall duration bucket</text>
 <rect class="panel-bg" x="28" y="380" width="480" height="280" rx="6" fill="#F8FAFC" stroke="#E2E8F0"/>
 <text x="42.0" y="402.0" font-size="14" fill="#0F172A" text-anchor="start" font-weight="700">feed</text>
@@ -131,5 +130,26 @@
 <text x="286.0" y="650.0" font-size="10.5" fill="#475569" text-anchor="middle">syscall duration bucket</text>
 <rect class="panel-bg" x="532" y="380" width="480" height="280" rx="6" fill="#F8FAFC" stroke="#E2E8F0"/>
 <text x="546.0" y="402.0" font-size="14" fill="#0F172A" text-anchor="start" font-weight="700">market-data</text>
-<text x="772.0" y="528.0" font-size="14" fill="#475569" text-anchor="middle" font-weight="600">no data</text>
+<line x1="584.0" y1="614.0" x2="996.0" y2="614.0" stroke="#E2E8F0" stroke-width="1"/>
+<text x="576.0" y="618.0" font-size="10" fill="#475569" text-anchor="end">0%</text>
+<line x1="584.0" y1="567.5" x2="996.0" y2="567.5" stroke="#E2E8F0" stroke-width="1"/>
+<text x="576.0" y="571.5" font-size="10" fill="#475569" text-anchor="end">25%</text>
+<line x1="584.0" y1="521.0" x2="996.0" y2="521.0" stroke="#E2E8F0" stroke-width="1"/>
+<text x="576.0" y="525.0" font-size="10" fill="#475569" text-anchor="end">50%</text>
+<line x1="584.0" y1="474.5" x2="996.0" y2="474.5" stroke="#E2E8F0" stroke-width="1"/>
+<text x="576.0" y="478.5" font-size="10" fill="#475569" text-anchor="end">75%</text>
+<line x1="584.0" y1="428.0" x2="996.0" y2="428.0" stroke="#E2E8F0" stroke-width="1"/>
+<text x="576.0" y="432.0" font-size="10" fill="#475569" text-anchor="end">100%</text>
+<line x1="584.0" y1="614.0" x2="996.0" y2="614.0" stroke="#94A3B8" stroke-width="1.2"/>
+<text x="625.2" y="632.0" font-size="10.5" fill="#0F172A" text-anchor="middle">&lt;10µs</text>
+<rect class="bar" data-workload="market-data" data-ipc="net" data-bucket="&lt;10µs" x="597.2" y="614.0" width="56.0" height="0.0" rx="2" fill="#009E73"/>
+<text x="707.6" y="632.0" font-size="10.5" fill="#0F172A" text-anchor="middle">&lt;100µs</text>
+<rect class="bar" data-workload="market-data" data-ipc="net" data-bucket="&lt;100µs" x="679.6" y="614.0" width="56.0" height="0.0" rx="2" fill="#009E73"/>
+<text x="790.0" y="632.0" font-size="10.5" fill="#0F172A" text-anchor="middle">&lt;1ms</text>
+<rect class="bar" data-workload="market-data" data-ipc="net" data-bucket="&lt;1ms" x="762.0" y="614.0" width="56.0" height="0.0" rx="2" fill="#009E73"/>
+<text x="872.4" y="632.0" font-size="10.5" fill="#0F172A" text-anchor="middle">&lt;10ms</text>
+<rect class="bar" data-workload="market-data" data-ipc="net" data-bucket="&lt;10ms" x="844.4" y="614.0" width="56.0" height="0.0" rx="2" fill="#009E73"/>
+<text x="954.8" y="632.0" font-size="10.5" fill="#0F172A" text-anchor="middle">≥10ms</text>
+<rect class="bar" data-workload="market-data" data-ipc="net" data-bucket="≥10ms" x="926.8" y="614.0" width="56.0" height="0.0" rx="2" fill="#009E73"/>
+<text x="790.0" y="650.0" font-size="10.5" fill="#475569" text-anchor="middle">syscall duration bucket</text>
 </svg>

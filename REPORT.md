@@ -2,7 +2,11 @@
 
 ## Overview
 
-This report summarizes the kernel-level behaviour of the three benchmark workloads (`market-data`, `cpu-intensive`, `io-intensive`) across all three IPC mechanisms (`shm`, `unix`, `net`), plus our paced `feed/` workload and bonus Pitwall capabilities.
+**Team 25:** Apalaghiei Ioan & Stan David Gabriel
+
+This report summarizes the kernel-level behaviour of the three benchmark workloads (`market-data`, `cpu-intensive`, `io-intensive`) across all three IPC mechanisms (`shm`, `unix`, `net`), plus our paced `feed/` workload, bonus kernel metrics, and our end-to-end remediation product **Pitwall**.
+
+> **Submission artefacts & non-overwriting runner:** All captured observer artefacts live in `results/` and are preserved untouched in `submitted-results/` so running `./run.sh` never overwrites our submitted traces. To compile everything, run all unit tests, and execute a live observer trace into `run-output/` without modifying `results/` or `submitted-results/`, run `./compile-and-run.sh` (with `sudo` for live eBPF attachment, or `sudo ./compile-and-run.sh --demo` for the full noisy-neighbor + auto-fix demo).
 
 ---
 
@@ -181,7 +185,11 @@ Each bonus feature implemented beyond the 6 core TODOs is documented below (what
 - **What:** Reports `page_faults`, `minor_page_faults`, `major_page_faults`, and `rss_bytes` on every sample using `fexit/handle_mm_fault` (classifying `ret & VM_FAULT_MAJOR`, while filtering `VM_FAULT_*` error codes and non-major/post-retry `VM_FAULT_RETRY` / `FAULT_FLAG_TRIED` invocations to avoid double-counting major faults) and `tracepoint/kmem/rss_stat` (`curr == 1`, summing `MM_FILEPAGES + MM_ANONPAGES + MM_SHMEMPAGES` and excluding `MM_SWAPENTS`).
 - **Why initial RSS is seeded via `iter/task` instead of `/proc`:** `kmem/rss_stat` only fires when a process's RSS changes, so attaching to an already-running idle process would never trigger an event. To avoid reading `/proc` for metrics eBPF can collect, `observer` invokes a `SEC("iter/task")` BPF iterator via `bpf_iter_create()` once after attach/release (and when `EV_TARGET_NEW` follows a forked child) to read `task->mm->rss_stat[...].count * page_size` directly in kernel space.
 - **How measured:** Root integration tests (`tests/integration/test_memory_metrics.py`) running `syscall-gen --kind touch --rate 5000` (minor faults ≈ `5000/s ±10%`, major ≈ `0`), steady `mmap` touching with `MADV_NOHUGEPAGE` (RSS growth ≈ `5000 × 4096 B/s ±15%`), uncached disk-backed `mmap` on `/var/tmp` (`ext4`) after `echo 1 > /proc/sys/vm/drop_caches` (`major_page_faults > 0`), and an idle `sleep` process (`0` faults, `rss_bytes > 0` seeded and stable within `±1%`).
-- **What it shows:** Separates normal startup demand paging from sustained allocation churn and disk-backed major-fault stalls for Pitwall's `page_fault_storm` detector (`D3.2`).
+- **Example output** (from [results/cpu-intensive-net-consumer.json](results/cpu-intensive-net-consumer.json)):
+  ```json
+  "page_faults":0,"minor_page_faults":0,"major_page_faults":0,"rss_bytes":1617920
+  ```
+- **What it shows:** Separates normal startup demand paging from sustained allocation churn and disk-backed major-fault stalls for Pitwall's `page_fault_storm` detector (`D3.2`), while proving steady-state RSS (~1.62 MiB for `cpuint-net-consumer`) without touching `/proc`.
 
 ### Paced feed producers, scenario kit & plots (`I1.3`, `I2.1`, `I5.1`)
 - **What:** Paced `feed/` producers (`net`, `unix`, `shm`) speaking the unmodified `market-data` wire formats; `tools/scenario.sh` (`calm`, `noisy-neighbor`, `io-storm`, `mem-pressure`) pinning consumer and noise to one core for deterministic reproduction; and `tools/plot_results.py` generating Okabe-Ito colorblind-safe SVGs in `docs/img/`.
@@ -190,10 +198,48 @@ Each bonus feature implemented beyond the 6 core TODOs is documented below (what
 
 ![Feed Scenario: msg p99 and Runnable Delay Over Time](docs/img/feed-scenario-latency.svg)
 
-### Pitwall product (`I3.1`, `I3.2`, `D3.1`, `D3.2`, `D3.3`, `D4.1`, `D4.2`, `I4.1`, `I4.2`, `I4.3`)
-- **What:** End-to-end closed loop on top of the C1 observer stream: robust median/MAD baseline learner (`D3.1`), kernel pattern detectors (`I3.2` + `D3.2`), business cost & delay impact model (`D3.3`), safe reversible remediation (`D4.1`: `pin_cpu`, `renice`, `cap_cpu`), before/after verification loop with auto-undo (`D4.2`), calm audience-tailored narrator (`I4.1`), terminal cards + `ntfy` watch/phone push with Fix buttons (`I4.2`), and projector status page (`I4.3`).
-- **How measured:** Unit-tested across deterministic fixture streams in `tests/fixtures/samples/` (`test_engine_skeleton.py`, `test_detectors_core.py`, `test_detectors_simple.py`, `test_impact.py`, `test_fixer.py`, `test_verify.py`, `test_narrator.py`, `test_channels.py`, `test_web.py`).
-- **What it shows:** Converts raw kernel counters into plain-language findings (`"Your price feed is 310 ms behind"`) with one-tap remediation and before/after proof.
+### Pitwall product, agent skill & one-command live demo (`I3.1`–`I5.3`, `D3.1`–`D4.2`)
+- **What:** End-to-end closed loop on top of the C1 observer stream: robust median/MAD baseline learner (`D3.1`), 8 kernel pattern detectors (`I3.2` + `D3.2`), business cost & delay impact model (`D3.3`), safe reversible remediation (`D4.1`: `pin_cpu`, `renice`, `cap_cpu`), before/after verification loop with auto-undo (`D4.2`), calm audience-tailored narrator (`I4.1`), terminal cards + `ntfy` watch/phone push with Fix buttons (`I4.2`), projector status page (`I4.3`, [docs/img/status-page.png](docs/img/status-page.png)), agent skill (`I5.2`, `pitwall diagnose --json`), and one-command stage demo (`I5.3`, `tools/demo.sh`).
+- **How measured:** Over 200 Python unit tests across deterministic fixture streams (`tests/fixtures/samples/`), plus two full live rehearsals of `sudo tools/demo.sh --auto` on this host:
+  - Rehearsal #1: `backup-job` (`nice -20`) started at 20 s → detected `Your price feed is 266 ms behind` (`22%` stale) → auto-applied `pin_cpu` (CPU 15 → CPU 14) → verified `Fixed. Latency is back to normal` (`CPU wait 231 ms -> 0.79 ms`, **294× faster**, verdict `improved`).
+  - Rehearsal #2: `Your price feed is 248 ms behind` (`21%` stale) → `pin_cpu` (CPU 15 → CPU 14) → `CPU wait 217 ms -> 0.81 ms` (**268× faster**, verdict `improved`).
+- **What it shows:** Converts raw kernel counters into plain-language verdicts with culprit attribution, reversible one-tap remediation, and kernel-measured before/after proof.
+
+---
+
+## Design & Thought Process
+
+When approaching the assignment, we noticed two practical gaps in raw syscall-counter tooling and designed the system around solving both cleanly:
+
+1. **Separating pure logic from kernel plumbing for testability.** Kernel BPF programs and `libbpf` attach paths require root and depend on host load, which makes debugging math bugs slow. We therefore kept `observer.bpf.c` and `main.c` thin and extracted all bucketing, interval deltas, per-CPU summation, syscall ranking, scheduler state-machine transitions, slice-overlap culprit attribution, log2 latency percentiles, and JSON formatting into pure C headers/sources (`//observer:stats`, `//observer:cli`) tested without root via Bazel `cc_test` targets, backed by root integration tests driven by a deterministic synthetic workload generator (`tests/fixtures/gen/syscall-gen.c`).
+2. **Choosing the right BPF map and hook for every metric.**
+   - **Per-CPU hash maps (`BPF_MAP_TYPE_PERCPU_HASH`)** for additive counters (`stats`, `syscall_nrs`, `sched`, `culprits`, `msg_stats_map`, `mem_faults`) eliminate cross-core lock contention and cache-line bouncing; user space sums across `libbpf_num_possible_cpus()` once per interval.
+   - **Global hash (`syscall_start`) keyed by `pid_tgid`** rather than per-CPU, because a thread can enter a blocking syscall (`recvfrom`, `fsync`, `futex`) on CPU A and wake up on CPU B.
+   - **LRU hash (`sched_threads`, `msg_reads`)** prevents unbounded memory growth if a thread exits abnormally.
+   - **Per-CPU array (`cpu_slices`, 16-slot ring)** avoids hash overhead on the system-wide `tp_btf/sched_switch` hot path. Overlapping a target's runnable wait `[ws, now]` across the last 16 slices via `bpf_loop()` attributes exact wait milliseconds to each interfering process instead of naively blaming whichever task ran last.
+   - **Epoch-tracked `max_ns`** solves resetting non-additive maximums per interval without racing on clearing the map from user space.
+   - **`SEC("iter/task")` instead of `/proc`** respects the strict "no `/proc` for metrics eBPF can collect" rule even when attaching to an idle process whose RSS never changes.
+   - **`fexit/handle_mm_fault` retry filtering** prevents major faults (which return `VM_FAULT_MAJOR | VM_FAULT_RETRY` and then re-enter with `FAULT_FLAG_TRIED`) from double-counting a phantom minor fault.
+   - **Reading `culprits` before `sched` in `main.c`** prevents interval skew where a long wait finishes between map reads and makes `sum(wait_culprits)` briefly exceed `runnable_delay_ms`.
+3. **Making short-lived and multi-core problems observable without modifying the given workloads.**
+   - Unpaced `market-data` finishes 10,000 updates in tens of milliseconds, producing zero 1-second samples under `run.sh`. We added launch mode (`-- CMD`, sync-piped before `exec`) to catch processes from their very first syscall, plus paced `feed/` producers speaking the exact wire formats of the unmodified `market-data` consumers.
+   - On Linux 7.0's **EEVDF** scheduler, a sleeping feed consumer wins the CPU back on wakeup from a `nice 0` spinner (`0.7 ms/s` wait). Measuring `nice 0` → `nice -10` → `SCHED_RR` → `nice -20` (`206–231 ms/s`) showed us both how EEVDF prioritizes latency-sensitive sleepers and why a misconfigured high-priority background job (`nice -20`) causes realistic multi-ms price staleness.
+4. **Closing the loop with Pitwall instead of stopping at a dashboard.** Rather than outputting raw JSON or building another chart dashboard, we built a contract-driven Python (stdlib-only) pipeline (`C1 → C2 → C3 → C4`) using robust statistics (median + MAD + outlier-gated EWMA) + explicit OS-knowledge detectors + reversible guardrailed fixes + 10 s before/after auto-undo verification.
+
+---
+
+## How We Used LLMs & Our Train of Thought
+
+We used coding LLMs (**Claude Code** and **Gemini / Antigravity**) throughout the hackathon as **disciplined pair-programmers inside a strict, human-verified engineering workflow**, not as autonomous black boxes:
+
+1. **Architecture and contracts first (human-led, LLM-assisted).** Before generating any code, we wrote a shared plan (`docs/PLAN.md`), strict JSON contracts between components (`docs/CONTRACTS.md`, C1–C4), file ownership boundaries between the two teammates (David on kernel/observer + core brain/fixer, Ioan on tooling/scenarios + narrator/channels/web/demo), and a task board (`tasks/*.md`) synchronized over git via `tools/agent-sync.sh`. This prevented the two agents from stepping on each other or drifting on field names and units.
+2. **Test-first locking to prevent hallucinated passes.** Every task followed a mandatory `test-first` loop: write unit/integration tests from the spec first, verify they fail (red), commit and lock the test SHA (`tools/agent-sync.sh lock-tests`), and only then implement until tests pass. `tools/agent-sync.sh finish` refuses to mark a task done if locked tests were weakened without an explicit written reason.
+3. **Never trusting LLM assumptions about kernel internals — verify on the real kernel.** Several times during development, LLM-generated assumptions were disproved by our own root integration tests and live kernel runs, and we fixed the design from measurements:
+   - *EEVDF scheduling on Linux 7.0:* we initially assumed a normal-priority (`nice 0`) CPU spinner pinned to the consumer's core would starve `md-net-consumer`; live measurement showed only `0.7 ms/s` wait under EEVDF, which led us to measure `nice -20` (`206 ms/s`) and isolate producer affinity.
+   - *16-slice culprit history truncation:* our first live rehearsal of `sudo tools/demo.sh --auto` with 3 `nice -20` spinner threads starved the consumer for ~200 ms per wait, overflowing the 16-slice BPF ring so `wait_culprits` captured <50% of `runnable_delay_ms` and dropped to `advice_only` (no Fix button). That live observation directly prompted our `cpu_contention.py` truncation fallback and 1-thread `nice -20` demo default, which immediately yielded clean `294×` and `268×` verified fixes.
+   - *Major-fault retry double counting & RSS seeding:* root integration tests against `drop_caches` and idle `sleep` processes caught retry double-counting in `handle_mm_fault` and motivated the `SEC("iter/task")` RSS seeder instead of falling back to `/proc`.
+   - *Map read ordering (`culprits` before `sched`):* live interval checks revealed skew when reading `sched` before deleting `culprits`, fixed in `observer/main.c`.
+4. **Strict separation of LLM from Pitwall's runtime brain.** Inside Pitwall itself, we deliberately kept **no LLM on the detection or decision path** — detection is 100% deterministic robust statistics + kernel rules, and the optional Claude narrator (`pitwall/narrator/claude.py`) only rephrases already-computed findings behind a safety validator that rejects invented numbers, unknown process names, or kernel jargon, falling back seamlessly to offline templates.
 
 ---
 
@@ -217,14 +263,22 @@ Measured on this host by running `bazel-bin/feed/feed-net-producer --rate 20000 
 
 ## How to reproduce
 
+Preserved submission artefacts live in `submitted-results/` (never modified by `./run.sh` or `./compile-and-run.sh`).
+
 ```bash
+# Quick one-command compile, test, and run into run-output/ (preserves results/ & submitted-results/)
+sudo ./compile-and-run.sh
+# Or full live Pitwall noisy-neighbor + auto-fix demo:
+sudo ./compile-and-run.sh --demo
+
+# Manual step-by-step reproduction:
 # 1. Build everything (observer, workloads, feed producers, syscall-gen)
 bazel build //...
 
 # 2. Collect results for all 9 given workload x IPC combinations (needs root)
 sudo tools/run-all.sh both
 
-# 3. Collect paced feed results across all 3 IPCs (needs root)
+# 3. Collect paced feed results across all 3 IPCs (with --msg-layout on net/unix, needs root)
 for ipc in shm unix net; do
     sudo tools/run-feed.sh "$ipc" consumer 6 1000
     sudo tools/run-feed.sh "$ipc" producer 6 1000
