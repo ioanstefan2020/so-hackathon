@@ -43,6 +43,12 @@ def as_sudo_user():
 def run_scenario(name, observe_s, noise_at=2):
     """Start the scenario, observe its consumer for observe_s seconds.
 
+    The noise gets the top CPU priority (nice -20). On kernel 7.0 (EEVDF) a
+    nice-0 CPU hog barely delays the consumer: it sleeps 99.6% of the time,
+    so it gets the CPU back at every wakeup (~0.8 ms/s of wait, same as
+    calm). Measured: nice -10 and SCHED_RR hogs don't change that either;
+    nice -20 gives ~200 ms/s.
+
     Returns (records, scenario info, noise info or None, noise start in ms).
     """
     duration = noise_at + observe_s + 3
@@ -58,6 +64,7 @@ def run_scenario(name, observe_s, noise_at=2):
         noise, noise_ms = None, None
         if name != "calm":
             noise = json.loads(sc.stdout.readline())
+            os.setpriority(os.PRIO_PROCESS, noise["noise"], -20)
             noise_ms = time.time() * 1000
         out, err = obs.communicate(timeout=observe_s + 30)
         assert obs.returncode == 0, f"observer exit {obs.returncode}: {err}"
@@ -65,6 +72,7 @@ def run_scenario(name, observe_s, noise_at=2):
         if sc.poll() is None:
             os.killpg(sc.pid, signal.SIGTERM)
         sc.wait(timeout=15)
+        sc.stdout.close()
     return read_jsonl(out), info, noise, noise_ms
 
 
