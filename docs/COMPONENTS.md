@@ -99,7 +99,22 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 
 ## results & report tables (I2.2): ⬜
 
-## pitwall engine (I3.1): ⬜
+## pitwall engine (I3.1): ✅
+- **What:** Stdlib-only Pitwall backbone (`pitwall/`): streaming C1 reader, typed data model, per-PID rolling window, detector plugin registry, cooldown/dedupe engine, terminal formatter, and CLI.
+- **Module map:**
+  - `pitwall/reader.py`: `iter_records(stream, stats=...)`, `read_file(path)`, `read_observer(cmd)` — tolerant JSONL reader (skips blank/invalid/truncated lines and increments `ReaderStats.skipped`).
+  - `pitwall/model.py`: `Sample`, `Event`, `Evidence`, `Culprit`, `Fix`, `Impact`, `Finding` dataclasses + `get(obj, "msg.p99_us", default=None)` helper.
+  - `pitwall/window.py`: `PidWindow(pid, maxlen=60)` (`.last(n)`) and `WindowStore`.
+  - `pitwall/baseline.py`: `Baseline` protocol (`update`, `ready`, `get`, `score`) + `NullBaseline` stub (D3.1 implements the real learner).
+  - `pitwall/detectors/__init__.py`: `@detector("kind")` decorator on `def detect(window, baseline, ctx) -> list[Finding]` + `discover()` auto-importer (rejects duplicate kinds).
+  - `pitwall/engine.py`: `Engine` + `EngineContext(now=..., cooldown_s=60.0, threshold=3.0, window_size=60)` — updates window & baseline, runs detectors, applies `impact_fn`, enforces per-`(kind, pid)` cooldown (unless severity escalates).
+  - `pitwall/output/terminal.py`: `format_finding(finding)` compact terminal card.
+  - `pitwall/cli.py` + `pitwall/__main__.py`: `python3 -m pitwall diagnose FILE [--json]`, `watch (--stdin | --pid PID | -- CMD...)`, plus `fix`/`demo` stubs.
+- **How to add a detector:** Create `pitwall/detectors/<name>.py` with `@detector("<kind>")` on `def detect(window, baseline, ctx) -> list[Finding]`. It is auto-discovered on `Engine()` startup.
+- **Run:** `python3 -m pitwall diagnose tests/fixtures/samples/calm.jsonl --json`
+- **Input / Output:** Reads C1 JSONL (`docs/CONTRACTS.md`); outputs C2 findings JSON (`--json`) or terminal cards. Exit code 2 on missing/unreadable file.
+- **Limits:** `NullBaseline` has no learned statistics yet (D3.1); `impact_fn` is identity (D3.3); `fix`/`demo` are stubs.
+- **Tests:** `tools/test.sh tests/py/test_engine_skeleton.py` (no root).
 
 ## baseline (D3.1): ⬜
 

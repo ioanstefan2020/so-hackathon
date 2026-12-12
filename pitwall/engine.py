@@ -1,0 +1,125 @@
+"""Pitwall analysis engine: window -> baseline -> detectors -> cooldown -> impact."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from pitwall.baseline import Baseline, NullBaseline
+from pitwall.detectors import DetectorFn, discover, get_detectors
+from pitwall.model import Event, Finding, Sample
+from pitwall.reader import ReaderStats, read_file
+from pitwall.window import PidWindow, WindowStore
+
+SEVERITY_RANK = {"info": 0, "warn": 1, "critical": 2}
+
+ImpactFn = Callable[[Finding, PidWindow, Baseline], Finding]
+
+
+def identity_impact(finding: Finding, window: PidWindow, baseline: Baseline) -> Finding:
+    """Default no-op impact hook until D3.3 plugs in."""
+    return finding
+
+
+@dataclass
+class EngineContext:
+    """Configuration and injected clock passed to detectors and the engine."""
+
+    now: Callable[[], float] = time.monotonic
+    cooldown_s: float = 60.0
+    threshold: float = 3.0
+    window_size: int = 60
+
+
+class Engine:
+    """Stateful stream processor turning C1 records into deduplicated C2 Findings."""
+
+    def __init__(
+        self,
+        *,
+        baseline: Baseline | None = None,
+        detectors: dict[str, DetectorFn] | None = None,
+        impact_fn: ImpactFn | None = None,
+        ctx: EngineContext | None = None,
+    ) -> None:
+        self.ctx = ctx or EngineContext()
+        self.baseline: Baseline = baseline if baseline is not None else NullBaseline()
+        self.windows = WindowStore(maxlen=self.ctx.window_size)
+        if detectors is not None:
+            self.detectors = dict(detectors)
+        else:
+            discover()
+            self.detectors = get_detectors()
+        self.impact_fn: ImpactFn = impact_fn if impact_fn is not None else identity_impact
+        self._comms: dict[int, str] = {}
+        self._last_emitted: dict[tuple[str, int], tuple[float, int]] = {}
+
+    def _remember_comm(self, item: Sample | Event) -> None:
+        if isinstance(item, Event) and item.pid is not None:
+            comm = item.raw.get("comm")
+            if isinstance(comm, str) and comm:
+                self._comms[item.pid] = comm
+
+    def _enrich(self, finding: Finding, sample: Sample, window: PidWindow) -> Finding:
+        pid = finding.pid or sample.pid
+        ts_ms = finding.ts_ms or sample.ts_ms
+        comm = finding.comm or self._comms.get(pid, "")
+        fid = finding.id or f"{finding.kind}:{pid}:{ts_ms}"
+        out = replace(finding, pid=pid, ts_ms=ts_ms, comm=comm, id=fid)
+        return self.impact_fn(out, window, self.baseline)
+
+    def _allow_emit(self, finding: Finding) -> bool:
+        now = self.ctx.now()
+        key = (finding.kind, finding.pid)
+        rank = SEVERITY_RANK.get(finding.severity, 0)
+        prev = self._last_emitted.get(key)
+        if prev is not None:
+            prev_t, prev_rank = prev
+            if (now - prev_t) < self.ctx.cooldown_s and rank <= prev_rank:
+                return False
+        self._last_emitted[key] = (now, rank)
+        return True
+
+    def process(self, item: Sample | Event) -> list[Finding]:
+        """Process one Sample or Event and return any newly emitted Findings."""
+        self._remember_comm(item)
+        if not isinstance(item, Sample):
+            return []
+
+        window = self.windows.push(item)
+        self.baseline.update(item)
+
+        emitted: list[Finding] = []
+        for fn in self.detectors.values():
+            findings = fn(window, self.baseline, self.ctx)
+            for f in findings:
+                enriched = self._enrich(f, item, window)
+                if self._allow_emit(enriched):
+                    emitted.append(enriched)
+        return emitted
+
+    def run(self, records: Iterable[Sample | Event]) -> list[Finding]:
+        """Run all records through the engine and return every emitted Finding."""
+        out: list[Finding] = []
+        for rec in records:
+            out.extend(self.process(rec))
+        return out
+
+
+def diagnose_file(
+    path: str | Path,
+    *,
+    engine: Engine | None = None,
+    stats: ReaderStats | None = None,
+) -> list[Finding]:
+    """Diagnose an offline C1 JSONL recording and return emitted Findings."""
+    eng = engine if engine is not None else Engine()
+    return eng.run(read_file(path, stats=stats))
+
+
+def findings_to_dicts(findings: Iterable[Finding]) -> list[dict[str, Any]]:
+    """Convert Findings to contract C2 dicts."""
+    return [f.to_dict() for f in findings]
