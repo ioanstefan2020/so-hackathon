@@ -10,6 +10,7 @@
 #include <linux/types.h>
 
 #include "observer.h"
+#include "sched.h"
 #include "syscall_top.h"
 
 /* What a sample line says besides the counters. */
@@ -52,6 +53,15 @@ int format_sample_top(char *buf, size_t len, const struct sample_meta *m,
  * C1 "observer_start" line. pid is pids[0]; kernel is JSON-escaped.
  * Returns the length, -EINVAL if npids < 1, or -ENOSPC if it doesn't fit.
  */
+/*
+ * format_sample_top plus the scheduler fields (D2.2) when sched isn't NULL.
+ * Same return values.
+ */
+int format_sample_full(char *buf, size_t len, const struct sample_meta *m,
+		       const struct syscall_stats *s,
+		       const struct sc_top_entry *top, int ntop,
+		       const struct sched_report *sched);
+
 int format_observer_start(char *buf, size_t len, long long ts_ms,
 			  const int *pids, int npids, unsigned int interval_ms,
 			  const char *kernel);

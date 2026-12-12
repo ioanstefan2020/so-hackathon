@@ -13,6 +13,8 @@
 #include "observer/sched.h"
 #include "observer/sched_account.h"
 
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+
 static struct sched_delta step(struct sched_thread *t, __u32 ev, __u64 now)
 {
 	struct sched_delta d;
@@ -62,7 +64,7 @@ static void test_delay_bucket_edges(void)
 	};
 	unsigned int i;
 
-	for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
 		memset(&t, 0, sizeof(t));
 		step(&t, SCHED_EV_SWITCH_IN, 1000);
 		step(&t, SCHED_EV_PREEMPT, 2000);

@@ -5,6 +5,7 @@
 #include <bpf/bpf_core_read.h>
 #include "observer.h"
 #include "buckets.h"
+#include "sched_account.h"
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
@@ -41,6 +42,24 @@ struct {
 } syscall_nrs SEC(".maps");
 
 /* Target new / target exit events. */
+/* Scheduler state of each watched thread: tid -> state (D2.2). LRU, so a
+ * missed cleanup can't fill it.
+ */
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 16384);
+	__type(key, __u32); /* tid */
+	__type(value, struct sched_thread);
+} sched_threads SEC(".maps");
+
+/* Scheduler counters per process (D2.2). */
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_HASH);
+	__uint(max_entries, OBSERVER_MAX_TARGETS);
+	__type(key, __u32); /* tgid */
+	__type(value, struct sched_stats);
+} sched SEC(".maps");
+
 struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
 	__uint(max_entries, 256 * 1024);
@@ -194,18 +213,132 @@ SEC("tp_btf/sched_process_exit")
 int BPF_PROG(on_exit, struct task_struct *p)
 {
 	__u32 tgid = p->tgid;
-	__u64 id = ((__u64)tgid << 32) | (__u32)p->pid;
+	__u32 tid = p->pid;
+	__u64 id = ((__u64)tgid << 32) | tid;
 
 	if (!is_target(tgid))
 		return 0;
 
 	/* exit() never returns, so its sys_exit never fires. */
 	bpf_map_delete_elem(&syscall_start, &id);
+	/* the thread's scheduler state (its last switch-out isn't recreated) */
+	bpf_map_delete_elem(&sched_threads, &tid);
 
 	/* signal->live counts live threads; 0 means the process is gone. */
 	if (BPF_CORE_READ(p, signal, live.counter) != 0)
 		return 0;
 	bpf_map_delete_elem(&targets, &tgid);
 	emit(EV_TARGET_EXIT, tgid, 0, p->exit_code, p->comm);
+	return 0;
+}
+
+/* ---- scheduler metrics (D2.2) ---- */
+
+/* include/linux/sched.h; a #define, so not in BTF */
+#define OBS_TASK_DEAD 0x80
+
+static __always_inline struct sched_stats *tgid_sched(__u32 tgid)
+{
+	struct sched_stats zero = {};
+	struct sched_stats *s;
+
+	s = bpf_map_lookup_elem(&sched, &tgid);
+	if (s)
+		return s;
+	bpf_map_update_elem(&sched, &tgid, &zero, BPF_NOEXIST);
+	return bpf_map_lookup_elem(&sched, &tgid);
+}
+
+/* Feed one event of thread p to its state machine; add the result to its
+ * process. A dead thread's last switch-out is counted, then forgotten.
+ */
+static __always_inline void sched_event(struct task_struct *p, __u32 ev,
+					__u64 now, bool dead)
+{
+	__u32 tid = p->pid, tgid = p->tgid;
+	struct sched_thread *t;
+	struct sched_stats *s;
+	struct sched_delta d;
+
+	t = bpf_map_lookup_elem(&sched_threads, &tid);
+	if (!t) {
+		struct sched_thread zero = {};
+
+		if (dead)
+			return;
+		zero.tgid = tgid;
+		bpf_map_update_elem(&sched_threads, &tid, &zero, BPF_NOEXIST);
+		t = bpf_map_lookup_elem(&sched_threads, &tid);
+		if (!t)
+			return;
+	}
+	sched_account(t, ev, now, &d);
+
+	s = tgid_sched(tgid);
+	if (s) {
+		s->cpu_ns += d.on_cpu_ns;
+		s->voluntary += d.voluntary;
+		s->involuntary += d.involuntary;
+		s->off_blocked_ns += d.off_blocked_ns;
+		s->off_runnable_ns += d.off_runnable_ns;
+		if (d.has_delay) {
+			__u32 b = duration_bucket(d.delay_ns);
+
+			s->delay_ns += d.delay_ns;
+			if (b < SYSCALL_HIST_BUCKETS)
+				s->delay_hist[b]++;
+		}
+		s->threads = BPF_CORE_READ(p, signal, nr_threads);
+		s->threads_ts = now;
+	}
+	if (dead)
+		bpf_map_delete_elem(&sched_threads, &tid);
+}
+
+SEC("tp_btf/sched_switch")
+int BPF_PROG(on_switch, bool preempt, struct task_struct *prev,
+	     struct task_struct *next, unsigned int prev_state)
+{
+	__u64 now = bpf_ktime_get_ns();
+
+	/* TASK_RUNNING (0) when switched out: preempted, still runnable */
+	if (is_target(prev->tgid))
+		sched_event(prev,
+			    prev_state == 0 ? SCHED_EV_PREEMPT : SCHED_EV_BLOCK,
+			    now, prev_state & OBS_TASK_DEAD);
+	if (is_target(next->tgid))
+		sched_event(next, SCHED_EV_SWITCH_IN, now, false);
+	return 0;
+}
+
+static __always_inline int on_wake(struct task_struct *p)
+{
+	if (is_target(p->tgid))
+		sched_event(p, SCHED_EV_WAKEUP, bpf_ktime_get_ns(), false);
+	return 0;
+}
+
+SEC("tp_btf/sched_wakeup")
+int BPF_PROG(on_wakeup, struct task_struct *p)
+{
+	return on_wake(p);
+}
+
+SEC("tp_btf/sched_wakeup_new")
+int BPF_PROG(on_wakeup_new, struct task_struct *p)
+{
+	return on_wake(p);
+}
+
+SEC("tp_btf/sched_migrate_task")
+int BPF_PROG(on_migrate, struct task_struct *p, int dest_cpu)
+{
+	struct sched_stats *s;
+
+	if (!is_target(p->tgid))
+		return 0;
+	s = tgid_sched(p->tgid);
+	if (s)
+		s->migrations++;
 	return 0;
 }
