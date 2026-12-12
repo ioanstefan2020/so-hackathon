@@ -37,3 +37,10 @@ class NullBaseline:
 
     def score(self, pid: int, metric: str, value: float | None) -> float | None:
         return None
+
+
+class RobustBaseline:
+    """D3.1 stub: implemented after the tests are locked."""
+
+    def __init__(self, warmup_n: int = 30) -> None:
+        raise NotImplementedError
