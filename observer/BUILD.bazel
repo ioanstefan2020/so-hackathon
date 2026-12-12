@@ -70,3 +70,15 @@ cc_library(
     ],
     visibility = ["//tests:__subpackages__"],
 )
+
+# Pure CLI argument parser (contract C5). Unit-tested.
+cc_library(
+    name = "cli",
+    srcs = ["cli.c"],
+    hdrs = ["cli.h"],
+    copts = [
+        "-Wall",
+        "-Wextra",
+    ],
+    visibility = ["//tests:__subpackages__"],
+)
