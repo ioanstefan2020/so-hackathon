@@ -284,7 +284,34 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 - **Limits:** Raising priority on `renice` undo (e.g. `+5` → `0`) and writing `/sys/fs/cgroup` for `cap_cpu` require root; without root they return `status="failed"` with `"run pitwall with sudo for fixes"` (and failed undos stay active in the journal). CLI exit codes: 0 on `planned`/`applied`/`undone`, 2 on missing/invalid finding file, 3 on `failed`/`refused`.
 - **Tests:** `tools/test.sh tests/py/test_fixer.py` (no root; spawns short-lived child sleepers; skips root-only checks if run as root).
 
-## verify (D4.2): ⬜
+## verify (D4.2): ✅
+- **What:** Post-fix verification loop (`pitwall/verify.py` + `Engine.apply_fix` / `tick_verifications` / `pop_verified` in `pitwall/engine.py`) comparing the 10 s before vs. 10 s after an applied fix, scoring `improved` / `no_change` / `worse`, auto-undoing regressions, and emitting C4 + C3 follow-up messages.
+- **Run / API:**
+  ```python
+  from pitwall.verify import Verifier, evaluate, format_ratio
+
+  # Pure comparison of before/after sample lists (ignores NaN/Inf/None)
+  res = evaluate(finding, action_result, before_samples, after_samples, undo_fn=undo)
+
+  # Streaming via Engine (apply -> verify -> narrate_action)
+  eng = Engine(baseline=RobustBaseline(), audience="ops", on_verified=handle_verified)
+  res = eng.apply_fix(finding)          # schedules Verifier if status == "applied"
+  eng.process(sample)                   # evaluates once 10 s + min 3 samples arrive
+  eng.tick_verifications()              # resolves any 20 s timeouts even if stream stops
+  pairs = eng.pop_verified()            # list[(ActionResult, C3 message dict)]
+  ```
+- **Input:** `Finding` (uses `finding.evidence` metric names), `ActionResult` (`status == "applied"`), before/after `Sample` windows (configurable `before_s=10.0`, `after_s=10.0`, `timeout_s=20.0`, `min_samples=3`).
+- **Verdict rules:**
+  - `improved`: main evidence metric median dropped by `>= 30%`.
+  - `worse`: main evidence metric median rose by `>= 10%` → calls `undo_fn(undo_token)` once and sets `status="undone"` if rollback succeeded.
+  - `no_change`: anything in between, or `"not enough data to verify"` if fewer than `min_samples` valid post-fix samples arrived before `timeout_s`.
+- **Output:** Real C4 verification + narrated C3 follow-up from `noisy-neighbor.jsonl` (applied at sec 69, verified over secs 70..79):
+  ```json
+  {"v": 1, "finding_id": "cpu_contention:4242:1765300042000", "action": "pin_cpu", "status": "applied", "undo_token": "pin_cpu:4242:0-23", "dry_run": false, "detail": "runnable_delay_ms 306.14 -> 0.35 (875× faster)", "verdict": "improved", "before": {"runnable_delay_ms": 306.14, "msg.p99_us": 3096.0}, "after": {"runnable_delay_ms": 0.35, "msg.p99_us": 42.5}}
+  {"v": 1, "finding_id": "cpu_contention:4242:1765300042000", "audience": "ops", "title": "Fixed. Latency is back to normal", "body": "Fixed. CPU wait 306 ms -> 0.35 ms (875x faster). Undo anytime.", "actions": [{"label": "Undo", "action": "undo"}], "severity": "info"}
+  ```
+- **Limits:** `cli.py` does not yet invoke `Engine.apply_fix` interactively (`I5.3` wires the demo/reply loop). Assumes lower values are better for every evidence metric.
+- **Tests:** `tools/test.sh tests/py/test_verify.py` (no root).
 
 ## narrator (I4.1): ✅
 - **What:** Plain-language C3 narrator (`pitwall/narrator/`) turning C2 findings and C4 fix/verify results into audience-tailored messages (`trader`, `ops`, `dev`) with optional Claude polish (`pitwall/narrator/claude.py`) guarded by a strict number/culprit/length safety net.
