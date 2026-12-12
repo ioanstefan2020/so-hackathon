@@ -23,6 +23,7 @@ struct observer_opts {
 	const char *out_path;	    /* NULL = stdout */
 	int verbosity;		    /* -1 quiet, 0 normal, 1 verbose */
 	unsigned int slow_wait_us;  /* default 1000 */
+	unsigned int stale_us;	    /* default 1000 */
 	enum msg_layout msg_layout; /* default MSG_LAYOUT_NONE */
 	pid_t pids[OBSERVER_MAX_PIDS];
 	int npids;

@@ -5,6 +5,7 @@
 #include <bpf/bpf_core_read.h>
 #include "observer.h"
 #include "buckets.h"
+#include "msg_account.h"
 #include "sched_account.h"
 #include "culprit_account.h"
 
@@ -84,6 +85,22 @@ struct {
 	__uint(max_entries, 256 * 1024);
 } events SEC(".maps");
 
+/* Active recvfrom/read calls per thread (D2.5). */
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 16384);
+	__type(key, __u32); /* tid */
+	__type(value, struct msg_read_args);
+} msg_reads SEC(".maps");
+
+/* Per-message latency counters per process, per CPU (D2.5). */
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_HASH);
+	__uint(max_entries, OBSERVER_MAX_TARGETS);
+	__type(key, __u32); /* tgid */
+	__type(value, struct msg_stats);
+} msg_stats_map SEC(".maps");
+
 /* Events lost because the ring buffer was full. */
 __u64 events_dropped;
 /* syscall_nrs updates lost because the map was full. */
@@ -96,6 +113,10 @@ __u64 epoch;
 __u64 slow_wait_ns;
 /* culprits updates lost because the map was full. */
 __u64 culprits_dropped;
+/* Per-message latency config (D2.5): set by user space before load. */
+const volatile __u32 msg_pkt_size;
+const volatile __u32 msg_ts_offset;
+const volatile __u64 msg_stale_ns = 1000000ULL;
 
 static __always_inline bool is_target(__u32 tgid)
 {
@@ -248,6 +269,7 @@ int BPF_PROG(on_exit, struct task_struct *p)
 	bpf_map_delete_elem(&syscall_start, &id);
 	/* the thread's scheduler state (its last switch-out isn't recreated) */
 	bpf_map_delete_elem(&sched_threads, &tid);
+	bpf_map_delete_elem(&msg_reads, &tid);
 
 	/* signal->live counts live threads; 0 means the process is gone. */
 	if (BPF_CORE_READ(p, signal, live.counter) != 0)
@@ -486,5 +508,140 @@ int BPF_PROG(on_migrate, struct task_struct *p, int dest_cpu)
 	s = tgid_sched(p->tgid);
 	if (s)
 		s->migrations++;
+	return 0;
+}
+
+/* ---- per-message latency (D2.5) ---- */
+
+static __always_inline struct msg_stats *tgid_msg_stats(__u32 tgid)
+{
+	struct msg_stats zero = {};
+	struct msg_stats *s;
+
+	s = bpf_map_lookup_elem(&msg_stats_map, &tgid);
+	if (s)
+		return s;
+	bpf_map_update_elem(&msg_stats_map, &tgid, &zero, BPF_NOEXIST);
+	return bpf_map_lookup_elem(&msg_stats_map, &tgid);
+}
+
+struct msg_loop_ctx {
+	__u64 buf;
+	__u64 now;
+	__u64 cur_epoch;
+	__u32 tgid;
+	__u32 pkt_size;
+	__u32 ts_offset;
+	__u32 pad;
+};
+
+static long msg_parse_pkt(__u64 i, void *data)
+{
+	struct msg_loop_ctx *x = data;
+	struct msg_timespec ts;
+	struct msg_stats *s;
+	__u64 off, lat_ns, us;
+	__u32 b;
+
+	off = msg_packet_ts_offset((__u32)i, x->pkt_size, x->ts_offset);
+	if (bpf_probe_read_user(&ts, sizeof(ts), (const void *)(x->buf + off)))
+		return 0;
+	if (!msg_timespec_latency(x->now, ts.tv_sec, ts.tv_nsec, &lat_ns))
+		return 0;
+
+	s = tgid_msg_stats(x->tgid);
+	if (!s)
+		return 1;
+
+	us = msg_ns_to_us(lat_ns);
+	b = msg_log2_bucket(us);
+	s->count++;
+	if (lat_ns > msg_stale_ns)
+		s->stale++;
+	if (b < MSG_HIST_BUCKETS)
+		s->hist[b]++;
+	if (s->max_epoch != x->cur_epoch) {
+		s->max_epoch = x->cur_epoch;
+		s->max_ns = lat_ns;
+	} else if (lat_ns > s->max_ns) {
+		s->max_ns = lat_ns;
+	}
+	return 0;
+}
+
+static __always_inline void msg_enter(__u64 buf, __u64 len)
+{
+	__u64 id = bpf_get_current_pid_tgid();
+	__u32 tgid = id >> 32;
+	__u32 tid = (__u32)id;
+	struct msg_read_args args = {
+		.buf = buf,
+		.len = len,
+	};
+
+	if (!is_target(tgid) || !buf)
+		return;
+	bpf_map_update_elem(&msg_reads, &tid, &args, BPF_ANY);
+}
+
+static __always_inline void msg_exit(long ret)
+{
+	__u64 id = bpf_get_current_pid_tgid();
+	__u32 tgid = id >> 32;
+	__u32 tid = (__u32)id;
+	struct msg_read_args *args;
+	struct msg_read_args copy;
+	struct msg_loop_ctx lctx;
+	__u32 npkts;
+
+	if (!is_target(tgid))
+		return;
+	args = bpf_map_lookup_elem(&msg_reads, &tid);
+	if (!args)
+		return;
+	copy = *args;
+	bpf_map_delete_elem(&msg_reads, &tid);
+
+	if (ret <= 0 || !copy.buf)
+		return;
+	npkts = msg_packet_count((__u64)ret, msg_pkt_size, msg_ts_offset);
+	if (npkts == 0 || npkts > MSG_MAX_PKTS_PER_READ)
+		return;
+
+	lctx.buf = copy.buf;
+	lctx.now = bpf_ktime_get_ns();
+	lctx.cur_epoch = epoch;
+	lctx.tgid = tgid;
+	lctx.pkt_size = msg_pkt_size;
+	lctx.ts_offset = msg_ts_offset;
+	lctx.pad = 0;
+	bpf_loop(npkts, msg_parse_pkt, &lctx, 0);
+}
+
+SEC("tracepoint/syscalls/sys_enter_recvfrom")
+int on_enter_recvfrom(struct trace_event_raw_sys_enter *ctx)
+{
+	msg_enter(ctx->args[1], ctx->args[2]);
+	return 0;
+}
+
+SEC("tracepoint/syscalls/sys_exit_recvfrom")
+int on_exit_recvfrom(struct trace_event_raw_sys_exit *ctx)
+{
+	msg_exit(ctx->ret);
+	return 0;
+}
+
+SEC("tracepoint/syscalls/sys_enter_read")
+int on_enter_read(struct trace_event_raw_sys_enter *ctx)
+{
+	msg_enter(ctx->args[1], ctx->args[2]);
+	return 0;
+}
+
+SEC("tracepoint/syscalls/sys_exit_read")
+int on_exit_read(struct trace_event_raw_sys_exit *ctx)
+{
+	msg_exit(ctx->ret);
 	return 0;
 }

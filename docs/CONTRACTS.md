@@ -133,8 +133,8 @@ Example lines (more in `tests/fixtures/samples/`):
 ## C5. Command lines
 
 ```
-observer [-i MS] [-d SEC] [-o FILE] [-v|-q] [--slow-wait-us N] [--msg-layout net|unix]
-         (PID [PID...] | -- CMD [ARGS...])
+observer [-i MS] [-d SEC] [-o FILE] [-v|-q] [--slow-wait-us N]
+         [--msg-layout net|unix] [--stale-us N] (PID [PID...] | -- CMD [ARGS...])
     -i interval in ms (default 1000)    -d stop after SEC seconds (default: until targets exit)
     -o write JSON lines to FILE          -v / -q  more / less diagnostics on stderr
     -- CMD: start CMD paused, attach, then let it run (nothing is missed)

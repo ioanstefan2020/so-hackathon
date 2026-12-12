@@ -21,6 +21,7 @@ genrule(
     srcs = [
         "buckets.h",
         "culprit_account.h",
+        "msg_account.h",
         "sched_account.h",
         "observer.bpf.c",
         "observer.h",
@@ -63,6 +64,7 @@ cc_library(
     name = "stats",
     srcs = [
         "culprits.c",
+        "msg_latency.c",
         "sched.c",
         "stats.c",
         "syscall_names.h",
@@ -72,6 +74,8 @@ cc_library(
         "buckets.h",
         "culprit_account.h",
         "culprits.h",
+        "msg_account.h",
+        "msg_latency.h",
         "observer.h",
         "sched.h",
         "sched_account.h",
