@@ -14,13 +14,21 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 
 ---
 
-## observer (D1.1, D1.2, D2.x): ⬜
-- **What:** eBPF tool that attaches to processes and prints one JSON line per interval about what they cost the kernel.
-- **Run:** `sudo bazel-bin/observer/observer <PID>` (full CLI in docs/CONTRACTS.md C5 once D1.2 lands)
-- **Input:** target pid(s) or a command
-- **Output:** contract C1
-- **Limits:** —
-- **Tests:** `tools/test.sh tests/c/test_stats.c`, `sudo tools/test.sh --integration`
+## observer (D1.1, D1.2, D2.x): 🚧 (D1.1 core done; CLI/multi-PID in D1.2)
+- **What:** eBPF tool that attaches to one process (all its threads) and prints one JSON line per second: how many syscalls it made, how many failed, and how long they took (5-bucket histogram).
+- **Run:** `bazel build //observer && sudo bazel-bin/observer/observer <PID>`, then Ctrl-C (SIGINT/SIGTERM) to stop, exit code 0. Diagnostics go to stderr, JSON lines to stdout. (Full CLI in docs/CONTRACTS.md C5 once D1.2 lands.)
+- **Input:** a target pid (tgid). Threads are included; child processes are not.
+- **Output:** contract C1, `event:"sample"` with the required fields only, for now:
+  ```json
+  {"v":1,"timestamp":1765300001,"ts_ms":1765300001234,"event":"sample","pid":4242,"interval_ms":1000,"syscall_count":5021,"syscall_errors":3,"unmatched_exits":1,"start_failures":2,"syscall_duration_histogram":[4980,35,6,0,0]}
+  ```
+  - `syscall_count` is always the sum of the histogram. `syscall_errors` counts only completed syscalls that returned < 0.
+  - `interval_ms` is the measured length of the interval (monotonic clock), not the nominal 1000.
+  - Histogram buckets: <10 µs, <100 µs, <1 ms, <10 ms, ≥10 ms.
+- **How it counts:** `raw_syscalls/sys_enter` stores the entry time per thread in a hash map. `sys_exit` looks it up, buckets the duration and deletes the entry. `sched_process_exit` deletes the entry of a thread that dies inside a syscall (exit() never returns). Counters live in a per-CPU array that user space sums each second and diffs against the previous total (a field that goes backwards clamps to 0).
+- **Pure logic (reusable, no libbpf):** `//observer:stats`. `observer/buckets.h` holds `duration_bucket(ns)`, shared with the BPF code. `observer/stats.h` holds `stats_add`, `stats_sub`, `stats_sum_percpu`, `stats_syscall_count`, and `format_sample(buf, len, meta, stats)`, which returns the length or `-ENOSPC` and never cuts a line silently.
+- **Limits:** one pid; no `observer_start` / `target_exit` lines yet (D1.2). It does not notice when the target exits (D1.2). The first sample can show `unmatched_exits: 1`: a syscall that was already running when we attached (for example a sleep) exits without a recorded entry. That's expected. The entry map holds 16384 threads; past that, `start_failures` counts what was lost.
+- **Tests:** `tools/test.sh tests/c/test_stats.c` (no root); `sudo tools/test.sh --integration tests/integration/test_syscall_counts.py` (needs syscall-gen from I1.1).
 
 ## observer CLI parser (I1.2): ⬜
 

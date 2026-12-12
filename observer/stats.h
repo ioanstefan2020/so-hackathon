@@ -1,0 +1,42 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * Pure user-space logic for syscall stats: sums, deltas and the C1 sample
+ * line (docs/CONTRACTS.md). No libbpf here, so it is unit-tested without root.
+ */
+#ifndef OBSERVER_STATS_H
+#define OBSERVER_STATS_H
+
+#include <stddef.h>
+#include <linux/types.h>
+
+#include "observer.h"
+
+/* What a sample line says besides the counters. */
+struct sample_meta {
+	long long ts_ms;       /* Unix time, ms */
+	int pid;	       /* target tgid */
+	long long interval_ms; /* real length of the interval */
+};
+
+/* dst += src, every field. */
+void stats_add(struct syscall_stats *dst, const struct syscall_stats *src);
+
+/* dst -= src, every field; a field where dst < src (map reset) becomes 0. */
+void stats_sub(struct syscall_stats *dst, const struct syscall_stats *src);
+
+/* total = sum of percpu[0..ncpus-1]. total is overwritten, not added to. */
+void stats_sum_percpu(const struct syscall_stats *percpu, int ncpus,
+		      struct syscall_stats *total);
+
+/* Completed syscalls = sum of the duration histogram. */
+__u64 stats_syscall_count(const struct syscall_stats *s);
+
+/*
+ * Write one C1 "sample" line, ending in '\n', NUL-terminated, into buf.
+ * Returns the length without the NUL, or -ENOSPC if it doesn't fit (buf
+ * content is then unspecified; nothing is silently cut).
+ */
+int format_sample(char *buf, size_t len, const struct sample_meta *m,
+		  const struct syscall_stats *s);
+
+#endif /* OBSERVER_STATS_H */

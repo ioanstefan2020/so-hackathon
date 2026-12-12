@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0
 #include <errno.h>
 #include <limits.h>
 #include <signal.h>
@@ -11,6 +12,7 @@
 
 #include "observer.h"
 #include "observer.skel.h"
+#include "stats.h"
 
 #define SAMPLE_INTERVAL_SEC 1
 
@@ -36,76 +38,54 @@ static int parse_pid(const char *str, pid_t *pid)
 	return 0;
 }
 
-static void stats_add(struct syscall_stats *dst,
-			  const struct syscall_stats *src)
-{
-	int b;
-
-	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-		dst->duration_hist[b] += src->duration_hist[b];
-
-	dst->errors += src->errors;
-	dst->unmatched_exits += src->unmatched_exits;
-	dst->start_failures += src->start_failures;
-}
-
-static void stats_sub(struct syscall_stats *dst,
-			  const struct syscall_stats *src)
-{
-	/* TODO 5: dst -= src, field by field (see stats_add()). */
-	(void)dst;
-	(void)src;
-}
-
 static int read_totals(const struct bpf_map *map, struct syscall_stats *percpu,
-			   int ncpus, struct syscall_stats *total)
+		       int ncpus, struct syscall_stats *total)
 {
 	__u32 zero = 0;
-	int cpu;
 	int err;
 
-	/*
-	 * TODO 6: stats is a PERCPU_ARRAY. Read key 0 into percpu (one entry
-	 * per CPU) with bpf_map__lookup_elem() and sum all entries into total.
-	 */
-	(void)map;
-	(void)percpu;
-	(void)ncpus;
-	(void)zero;
-	(void)cpu;
-	(void)err;
-	(void)stats_add;
-	memset(total, 0, sizeof(*total));
+	/* PERCPU_ARRAY: one value per possible CPU, summed here. */
+	err = bpf_map__lookup_elem(map, &zero, sizeof(zero), percpu,
+				   sizeof(*percpu) * ncpus, 0);
+	if (err)
+		return err;
+	stats_sum_percpu(percpu, ncpus, total);
 	return 0;
 }
 
-static void print_sample(pid_t pid, const struct syscall_stats *s)
+static long long clock_ms(clockid_t clk)
 {
-	unsigned long long calls = 0;
-	int b;
+	struct timespec ts;
 
-	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-		calls += s->duration_hist[b];
+	if (clock_gettime(clk, &ts))
+		return 0;
+	return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
 
-	printf("{\"timestamp\":%lld,\"pid\":%d", (long long)time(NULL), pid);
-	printf(",\"syscall_count\":%llu", calls);
-	printf(",\"syscall_errors\":%llu", (unsigned long long)s->errors);
-	printf(",\"unmatched_exits\":%llu",
-		   (unsigned long long)s->unmatched_exits);
-	printf(",\"start_failures\":%llu",
-		   (unsigned long long)s->start_failures);
-	printf(",\"syscall_duration_histogram\":[");
-	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-		printf("%s%llu", b ? "," : "",
-			   (unsigned long long)s->duration_hist[b]);
-	printf("]}\n");
-	fflush(stdout);
+static int print_sample(pid_t pid, long long interval_ms,
+			const struct syscall_stats *s)
+{
+	struct sample_meta m = {
+		.ts_ms = clock_ms(CLOCK_REALTIME),
+		.pid = pid,
+		.interval_ms = interval_ms,
+	};
+	char line[512];
+	int n;
+
+	n = format_sample(line, sizeof(line), &m, s);
+	if (n < 0)
+		return n;
+	if (fwrite(line, 1, n, stdout) != (size_t)n || fflush(stdout))
+		return -EIO;
+	return 0;
 }
 
 int main(int argc, char **argv)
 {
 	struct syscall_stats prev = {0}, cur, delta;
 	struct syscall_stats *percpu = NULL;
+	long long last_ms, now_ms;
 	struct observer_bpf *skel = NULL;
 	int ret = 1;
 	int ncpus;
@@ -149,6 +129,7 @@ int main(int argc, char **argv)
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
 	fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
+	last_ms = clock_ms(CLOCK_MONOTONIC);
 
 	while (!stopping) {
 		sleep(SAMPLE_INTERVAL_SEC);
@@ -161,10 +142,17 @@ int main(int argc, char **argv)
 				strerror(-err));
 			goto out;
 		}
+		now_ms = clock_ms(CLOCK_MONOTONIC);
 		delta = cur;
 		stats_sub(&delta, &prev);
 		prev = cur;
-		print_sample(pid, &delta);
+		err = print_sample(pid, now_ms - last_ms, &delta);
+		last_ms = now_ms;
+		if (err) {
+			fprintf(stderr, "Failed to write sample: %s\n",
+				strerror(-err));
+			goto out;
+		}
 	}
 	ret = 0;
 

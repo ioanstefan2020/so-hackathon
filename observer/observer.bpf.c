@@ -1,9 +1,8 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
 #include "observer.h"
-
-#define NSEC_PER_USEC 1000ULL
-#define NSEC_PER_MSEC 1000000ULL
+#include "buckets.h"
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
@@ -36,40 +35,68 @@ static __always_inline struct syscall_stats *this_cpu_stats(void)
 	return bpf_map_lookup_elem(&stats, &zero);
 }
 
-static __always_inline __u32 duration_bucket(__u64 ns)
-{
-	/* TODO 1: Map ns to a bucket: <10us, <100us, <1ms, <10ms, >=10ms. */
-	(void)ns;
-	return 0;
-}
-
 SEC("tracepoint/raw_syscalls/sys_enter")
 int on_sys_enter(void *ctx)
 {
-	/*
-	 * TODO 2: If the current thread belongs to target_tgid, store the
-	 * entry timestamp (bpf_ktime_get_ns()) in syscall_start, keyed by
-	 * pid_tgid. Increment start_failures if the update fails.
-	 */
+	__u64 id = bpf_get_current_pid_tgid();
+	struct syscall_stats *s;
+	__u64 ts;
+
+	if (!is_target(id))
+		return 0;
+
+	ts = bpf_ktime_get_ns();
+	if (bpf_map_update_elem(&syscall_start, &id, &ts, BPF_ANY)) {
+		s = this_cpu_stats();
+		if (s)
+			s->start_failures++;
+	}
 	return 0;
 }
 
 SEC("tracepoint/raw_syscalls/sys_exit")
 int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 {
-	/*
-	 * TODO 3: For target threads:
-	 *  - look up the entry timestamp; if missing, increment unmatched_exits
-	 *  - compute the duration, delete the entry from syscall_start
-	 *  - increment the matching duration_hist bucket
-	 *  - increment errors if ctx->ret < 0
-	 */
+	__u64 id = bpf_get_current_pid_tgid();
+	struct syscall_stats *s;
+	__u64 *start;
+	__u64 now, dur;
+	__u32 b;
+
+	if (!is_target(id))
+		return 0;
+
+	now = bpf_ktime_get_ns();
+	s = this_cpu_stats();
+	if (!s)
+		return 0;
+
+	start = bpf_map_lookup_elem(&syscall_start, &id);
+	if (!start) {
+		/* e.g. a syscall entered before we attached */
+		s->unmatched_exits++;
+		return 0;
+	}
+	dur = now > *start ? now - *start : 0;
+	bpf_map_delete_elem(&syscall_start, &id);
+
+	b = duration_bucket(dur);
+	if (b < SYSCALL_HIST_BUCKETS)
+		s->duration_hist[b]++;
+	if (ctx->ret < 0)
+		s->errors++;
 	return 0;
 }
 
 SEC("tracepoint/sched/sched_process_exit")
 int on_thread_exit(void *ctx)
 {
-	/* TODO 4: Remove the exiting target thread's entry from syscall_start. */
+	__u64 id = bpf_get_current_pid_tgid();
+
+	/* Runs in the exiting thread; drop its pending entry (exit() never
+	 * returns, so its sys_exit never fires).
+	 */
+	if (is_target(id))
+		bpf_map_delete_elem(&syscall_start, &id);
 	return 0;
 }

@@ -5,6 +5,7 @@ Quick add: `tools/agent-sync.sh note "text"` (goes to the Log at the end).
 
 ## Questions (open)
 <!-- - [who → whom] question -->
+- [david → ioan] D1.1's integration test (tests/integration/test_syscall_counts.py) assumes syscall-gen's pacing loop is the same for every kind at the same rate (one op, then the absolute-deadline sleep). It measures pacing syscalls with a `--kind fail` run and subtracts them. If you pace differently per kind (for example `sleep` using its own nanosleep as the pacing), tell me. The test also needs `bazel-bin/tests/fixtures/gen/syscall-gen` and skips without it.
 
 ## Ideas (not planned yet)
 - Smartwatch: reuse our slide-control watch app to show the Pitwall push with a Fix button (wow moment).
