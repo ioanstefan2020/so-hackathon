@@ -153,7 +153,42 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 - **Limits:** `NullBaseline` has no learned statistics yet (D3.1); `impact_fn` is identity unless you pass `impact.make_impact_fn(cfg)` (D3.3); `fix`/`demo` are stubs.
 - **Tests:** `tools/test.sh tests/py/test_engine_skeleton.py` (no root).
 
-## baseline (D3.1): ⬜
+## baseline (D3.1): ✅
+- **What:** `pitwall/baseline.py` `RobustBaseline` learns what "normal" looks like for each (pid, metric) and says how far a new value is from it. Implements the `Baseline` protocol (`update`, `ready`, `get`, `score`). Pure: no clock, no network; file I/O only in `save` / `from_file`.
+- **Use:**
+  ```python
+  from pitwall.baseline import RobustBaseline
+  b = RobustBaseline.from_file() or RobustBaseline()   # start warm if a saved baseline exists
+  engine = Engine(baseline=b)                           # the engine calls b.update(sample) each sample
+  b.ready(pid)                          # True after 30 samples of that pid (warmup_n)
+  b.get(pid, "msg.p50_us")              # learned normal (the median), or None
+  b.score(pid, "runnable_delay_ms", v)  # robust z-score, or None
+  b.save()                              # ~/.cache/pitwall/baseline.json (or save(path))
+  RobustBaseline.from_file(path, remap={old_pid: new_pid})  # a restarted target has a new pid
+  ```
+- **How to read a score:** score = (value − normal) / (1.4826 × MAD + floor). It's "how many normal wiggles away" the value is: about 1 = everyday noise, **3 = worth a look (the engine's `threshold`)**, 10+ = clearly broken. The sign says the direction (negative = lower than normal). `None` means not measured or not learned yet: never treat it as 0.
+  Real example (noisy-neighbor fixture, during the problem): `runnable_delay_ms` 288 ms vs normal 0.45 → score 864; `msg.p99_us` 3106 vs 40 → 125; `cpu_percent` 12.0 vs 11.6 → 0.2 (CPU use didn't change: the process was waiting, not working).
+- **How it learns:**
+  - Warm-up: the first 30 values of a metric give the median and the MAD (median distance from the median). `ready(pid)` counts samples of the pid; a metric that shows up later (e.g. `msg`) has its own 30-value warm-up, and `get`/`score` stay `None` until then.
+  - After warm-up the median follows slow drift: each value moves it 2% of the way (EWMA, α = 0.02), and the MAD follows the same way. A value with |score| ≥ 4 (`LEARN_MAX_Z`) is **not learned**, so a slowdown never becomes the new normal (tested: 60 s of a 20× spike moves the median < 5%; a +0.5%/sample drift over 500 samples still scores < 3).
+  - Floor: the smallest change that matters, per metric. With a perfectly flat baseline (MAD 0), a change of one floor scores 1, three floors score 3.
+- **Metrics** (`METRICS` table at the top of the file; `_per_s` = count per interval ÷ interval seconds):
+
+  | metric | floor | | metric | floor |
+  |---|---|---|---|---|
+  | `runnable_delay_ms`, `off_cpu_runnable_ms` | 0.2 ms | | `context_switches_per_s`, `voluntary_switches_per_s` | 50/s |
+  | `off_cpu_blocked_ms` | 5 ms | | `involuntary_switches_per_s` | 20/s |
+  | `cpu_percent` | 2 % | | `cpu_migrations_per_s` | 5/s |
+  | `syscall_count` (per interval), `syscalls_per_s` | 100 | | `page_faults_per_s`, `minor_page_faults_per_s` | 50/s |
+  | `syscall_errors_per_s` | 5/s | | `major_page_faults_per_s` | 1/s |
+  | `fsync_per_s` (fsync + fdatasync in `syscalls_top`) | 1/s | | `rss_bytes` | 1 MiB |
+  | `futex_per_s` (in `syscalls_top`) | 50/s | | `msg_per_s` (from `msg.count`) | 50/s |
+  | `msg.p50_us` | 5 µs | | `msg.p99_us` / `msg.max_us` | 20 / 50 µs |
+  | `msg.stale_ratio` | 0.01 | | | |
+
+  `fsync_per_s` / `futex_per_s` are 0 when `syscalls_top` exists but doesn't list them (they're not in the top), and `None` when there's no `syscalls_top`. Unknown metric names → `None`. To add one: a line in `METRICS`. `metric_value(sample, name)` reads any of them from a Sample.
+- **Limits:** a real lasting change in normal (a bigger load that stays) keeps scoring high, because anomalous values aren't learned: restart with a fresh baseline (or delete the file). Not wired into `pitwall/cli.py` yet: the engine still defaults to `NullBaseline` (one line in the CLI owner's file, see NOTES.md).
+- **Tests:** `tools/test.sh tests/py/test_baseline.py` (no root): the 8 card cases, derived rates, file save/load, and with the real engine: calm fixture → no findings; syscall-storm fixture → `syscall_storm` fires and the storm isn't learned.
 
 ## detectors (D3.2, I3.2): 🚧 (I3.2 done: `syscall_storm`, `fsync_per_message`; D3.2 core detectors pending)
 
