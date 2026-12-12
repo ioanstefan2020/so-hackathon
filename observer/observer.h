@@ -79,6 +79,23 @@ struct msg_stats {
 	__u64 max_epoch;
 };
 
+/* Memory / page-fault counters (D2.4). */
+#define RSS_MEMBERS \
+	4 /* MM_FILEPAGES, MM_ANONPAGES, MM_SWAPENTS, MM_SHMEMPAGES */
+
+/* Per-CPU hash keyed by tgid: cumulative fault counters. */
+struct mem_stats {
+	__u64 minor_faults;
+	__u64 major_faults;
+};
+
+/* Process-wide hash keyed by tgid: latest RSS member snapshots (bytes). */
+struct rss_stats {
+	__u64 members[RSS_MEMBERS];
+	__u8 seen; /* 1 once seeded or updated by rss_stat */
+	__u8 pad[7];
+};
+
 enum observer_event_type {
 	/* A target forked a new process, which is now a target too. */
 	EV_TARGET_NEW = 1,

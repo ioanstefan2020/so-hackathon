@@ -21,9 +21,11 @@
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <linux/types.h>
+#include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 
 #include "cli.h"
+#include "mem.h"
 #include "msg_account.h"
 #include "msg_latency.h"
 #include "observer.h"
@@ -67,6 +69,9 @@ struct target {
 	int ncul, culcap;
 	struct msg_stats msg_cur;  /* per-message latency, now */
 	struct msg_stats msg_prev; /* at the last sample */
+	struct mem_stats mem_cur;  /* page faults, now */
+	struct mem_stats mem_prev; /* at the last sample */
+	struct rss_stats rss_cur;  /* latest RSS snapshot */
 };
 
 struct observer {
@@ -79,6 +84,7 @@ struct observer {
 	struct sched_stats *sched_percpu;
 	struct culprit_stats *cul_percpu;
 	struct msg_stats *msg_percpu;
+	struct mem_stats *mem_percpu;
 	bool msg_enabled;
 	int ncpus;
 	FILE *out;
@@ -198,6 +204,7 @@ static bool all_exited(const struct observer *obs)
 }
 
 static int write_line(struct observer *obs, const char *line, int n);
+static void seed_rss(struct observer *obs);
 
 static int on_event(void *ctx, void *data, size_t size)
 {
@@ -212,6 +219,8 @@ static int on_event(void *ctx, void *data, size_t size)
 	switch (e->type) {
 	case EV_TARGET_NEW:
 		obs->err = add_target(obs, e->pid);
+		if (!obs->err)
+			seed_rss(obs);
 		if (verbosity > 0)
 			fprintf(stderr, "following child %u (%.16s) of %u\n",
 				e->pid, e->comm, e->ppid);
@@ -452,6 +461,56 @@ static int read_msg_stats(struct observer *obs, __u64 epoch)
 	return 0;
 }
 
+static void seed_rss(struct observer *obs)
+{
+	struct bpf_link *link;
+	char buf[64];
+	int fd;
+
+	link = bpf_program__attach_iter(obs->skel->progs.seed_rss, NULL);
+	if (!link)
+		return;
+	fd = bpf_iter_create(bpf_link__fd(link));
+	if (fd >= 0) {
+		while (read(fd, buf, sizeof(buf)) > 0)
+			;
+		close(fd);
+	}
+	bpf_link__destroy(link);
+}
+
+static int read_mem(struct observer *obs)
+{
+	int i, err;
+
+	for (i = 0; i < obs->nt; i++) {
+		struct target *t = &obs->t[i];
+		__u32 key = t->pid;
+
+		err = bpf_map__lookup_elem(
+			obs->skel->maps.mem_faults, &key, sizeof(key),
+			obs->mem_percpu, sizeof(*obs->mem_percpu) * obs->ncpus,
+			0);
+		if (err == -ENOENT) {
+			memset(&t->mem_cur, 0, sizeof(t->mem_cur));
+		} else {
+			if (err)
+				return err;
+			mem_sum_percpu(obs->mem_percpu, obs->ncpus,
+				       &t->mem_cur);
+		}
+
+		err = bpf_map__lookup_elem(obs->skel->maps.rss_map, &key,
+					   sizeof(key), &t->rss_cur,
+					   sizeof(t->rss_cur), 0);
+		if (err == -ENOENT)
+			memset(&t->rss_cur, 0, sizeof(t->rss_cur));
+		else if (err)
+			return err;
+	}
+	return 0;
+}
+
 /*
  * Read the whole syscall_nrs map into each target's sc_cur. Keys of
  * processes we no longer watch are deleted. epoch is the interval that just
@@ -538,6 +597,9 @@ static int emit_round(struct observer *obs, long long interval_ms)
 		if (err)
 			return err;
 	}
+	err = read_mem(obs);
+	if (err)
+		return err;
 
 	for (i = 0; i < obs->nt; i++) {
 		struct target *t = &obs->t[i];
@@ -545,6 +607,7 @@ static int emit_round(struct observer *obs, long long interval_ms)
 		struct sc_counts *swap;
 		struct sched_report sr;
 		struct msg_report mr;
+		struct mem_report memr;
 		__u64 cpu_now;
 		int ncul;
 
@@ -575,11 +638,13 @@ static int emit_round(struct observer *obs, long long interval_ms)
 			msg_interval(&t->msg_cur, &t->msg_prev, &mr);
 			t->msg_prev = t->msg_cur;
 		}
-		err = write_line(
-			obs, line,
-			format_sample_msg(line, sizeof(line), &m, &delta, top,
-					  ntop, &sr, t->cul, ncul,
-					  obs->msg_enabled ? &mr : NULL));
+		mem_interval(&t->mem_cur, &t->mem_prev, &t->rss_cur, &memr);
+		t->mem_prev = t->mem_cur;
+		err = write_line(obs, line,
+				 format_sample_mem(
+					 line, sizeof(line), &m, &delta, top,
+					 ntop, &sr, t->cul, ncul,
+					 obs->msg_enabled ? &mr : NULL, &memr));
 		if (err)
 			return err;
 	}
@@ -601,6 +666,10 @@ static int emit_round(struct observer *obs, long long interval_ms)
 		bpf_map__delete_elem(obs->skel->maps.stats, &key, sizeof(key),
 				     0);
 		bpf_map__delete_elem(obs->skel->maps.sched, &key, sizeof(key),
+				     0);
+		bpf_map__delete_elem(obs->skel->maps.mem_faults, &key,
+				     sizeof(key), 0);
+		bpf_map__delete_elem(obs->skel->maps.rss_map, &key, sizeof(key),
 				     0);
 		if (obs->msg_enabled)
 			bpf_map__delete_elem(obs->skel->maps.msg_stats_map,
@@ -866,8 +935,9 @@ int main(int argc, char **argv)
 	obs.sched_percpu = calloc(obs.ncpus, sizeof(*obs.sched_percpu));
 	obs.cul_percpu = calloc(obs.ncpus, sizeof(*obs.cul_percpu));
 	obs.msg_percpu = calloc(obs.ncpus, sizeof(*obs.msg_percpu));
+	obs.mem_percpu = calloc(obs.ncpus, sizeof(*obs.mem_percpu));
 	if (!obs.percpu || !obs.nr_percpu || !obs.sched_percpu ||
-	    !obs.cul_percpu || !obs.msg_percpu) {
+	    !obs.cul_percpu || !obs.msg_percpu || !obs.mem_percpu) {
 		perror("observer: calloc");
 		goto out;
 	}
@@ -916,6 +986,13 @@ int main(int argc, char **argv)
 		bpf_program__set_autoload(obs.skel->progs.on_exit_read, false);
 	}
 	obs.skel->rodata->msg_stale_ns = (__u64)o.stale_us * 1000ULL;
+	{
+		long pgsz = sysconf(_SC_PAGESIZE);
+
+		obs.skel->rodata->obs_page_size =
+			pgsz > 0 ? (__u64)pgsz : 4096ULL;
+	}
+	bpf_program__set_autoattach(obs.skel->progs.seed_rss, false);
 	err = observer_bpf__load(obs.skel);
 	if (err) {
 		fprintf(stderr, "observer: cannot load BPF programs: %s\n",
@@ -967,6 +1044,7 @@ int main(int argc, char **argv)
 			goto out;
 		}
 	}
+	seed_rss(&obs);
 
 	err = emit_start(&obs, o.interval_ms);
 	if (!err) {
@@ -1000,6 +1078,7 @@ out:
 	free(obs.sched_percpu);
 	free(obs.cul_percpu);
 	free(obs.msg_percpu);
+	free(obs.mem_percpu);
 	for (i = 0; i < obs.nt; i++)
 		free_target(&obs.t[i]);
 	free(obs.t);
