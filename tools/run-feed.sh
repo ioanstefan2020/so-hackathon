@@ -112,7 +112,7 @@ else
 fi
 
 if [ -n "${SUDO_USER:-}" ]; then
-	chown "$SUDO_USER":"$SUDO_USER" "$root/results" "$out" 2>/dev/null || true
+	chown "$SUDO_USER:$(id -gn "$SUDO_USER")" "$root/results" "$out" 2>/dev/null || true
 fi
 
 echo "Observer output: $out ($(wc -l <"$out") lines)"

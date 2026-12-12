@@ -81,7 +81,7 @@ wait "$consumer" "$producer" || true
 sleep 1.5
 
 if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
-	chown "$SUDO_USER":"$SUDO_USER" "$root/results" "$out" 2>/dev/null || true
+	chown -R "$SUDO_USER:$(id -gn "$SUDO_USER")" "$root/results" 2>/dev/null || true
 fi
 
 echo "Observer output: $out ($(wc -l <"$out") samples)"
