@@ -101,6 +101,7 @@ Example lines (more in `tests/fixtures/samples/`):
 - `fix.action` is one of: `pin_cpu`, `renice`, `cap_cpu`, `advice_only`.
 - `summary` is for developers. Human wording comes from the narrator (C3).
 - A detector never sets `impact`; the impact model does.
+- `impact.stale_ratio` and `impact.est_cost_per_hour` are absent when the target has no per-message data (`msg`): the cost is not measured then, never 0. `delay_ms_per_s`, `currency` and `assumption` are always there. Formulas: COMPONENTS.md "impact (D3.3)".
 
 ## C3. Message: narrator → channels
 
@@ -132,8 +133,8 @@ Example lines (more in `tests/fixtures/samples/`):
 ## C5. Command lines
 
 ```
-observer [-i MS] [-d SEC] [-o FILE] [-v|-q] [--slow-wait-us N] [--msg-layout net|unix]
-         (PID [PID...] | -- CMD [ARGS...])
+observer [-i MS] [-d SEC] [-o FILE] [-v|-q] [--slow-wait-us N]
+         [--msg-layout net|unix] [--stale-us N] (PID [PID...] | -- CMD [ARGS...])
     -i interval in ms (default 1000)    -d stop after SEC seconds (default: until targets exit)
     -o write JSON lines to FILE          -v / -q  more / less diagnostics on stderr
     -- CMD: start CMD paused, attach, then let it run (nothing is missed)
