@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0 */
 /* Types shared by observer.bpf.c and main.c. */
 #ifndef OBSERVER_H
 #define OBSERVER_H

@@ -19,6 +19,7 @@ genrule(
 genrule(
     name = "observer_bpf_o",
     srcs = [
+        "buckets.h",
         "observer.bpf.c",
         "observer.h",
         ":vmlinux_h",
@@ -42,14 +43,30 @@ cc_library(
 
 cc_binary(
     name = "observer",
-    srcs = [
-        "main.c",
-        "observer.h",
-    ],
+    srcs = ["main.c"],
     copts = [
         "-Wall",
         "-Wextra",
     ],
     linkopts = ["-lbpf"],
-    deps = [":observer_skel"],
+    deps = [
+        ":observer_skel",
+        ":stats",
+    ],
+)
+
+# Pure logic (no libbpf): buckets, stats deltas, C1 sample line. Unit-tested.
+cc_library(
+    name = "stats",
+    srcs = ["stats.c"],
+    hdrs = [
+        "buckets.h",
+        "observer.h",
+        "stats.h",
+    ],
+    copts = [
+        "-Wall",
+        "-Wextra",
+    ],
+    visibility = ["//tests:__subpackages__"],
 )
