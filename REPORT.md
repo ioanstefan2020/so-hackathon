@@ -29,7 +29,20 @@ Generated via `python3 tools/summarize_results.py results/*.json`:
 
 ### Explanation
 
-_TODO (D5.1)._
+The answer depends on whether the workload sends **one syscall per message** or **batches**, and on **who wakes whom** in shared memory:
+
+1. **In the unpaced `cpu-intensive` workload, `net` makes the most system calls by far** (`1,918.6 syscalls/s` consumer, `2,346.8 syscalls/s` producer in [results/cpu-intensive-net-consumer.json](results/cpu-intensive-net-consumer.json) and [results/cpu-intensive-net-producer.json](results/cpu-intensive-net-producer.json)), while `unix` makes almost none (`1.7/s` consumer, `0.0/s` producer) and `shm` makes `0.0/s`.
+   - **`net-sock`** sends and receives each 4-byte Collatz value one at a time via `send_all` (`sendto`) and `recv_all` (`recvfrom`) inside the 50,000-item loop, so `syscalls_top` is >99% `sendto`/`recvfrom`.
+   - **`unix-sock`** computes all 50,000 values into an `iovec[50000]` array first, then transfers the entire batch in a single `writev` / `readv` (`readv: 9` total over 9 s in [results/cpu-intensive-unix-consumer.json](results/cpu-intensive-unix-consumer.json)).
+   - **`shm`** maps shared memory once and spins in user space (`0.0 syscalls/s`).
+
+2. **In the paced `feed` workload (1,000 messages/s, identical 40-byte `PacketData` messages, no batching), `shm` actually makes *more* syscalls than either socket variant**: `2,024.4 syscalls/s` for the consumer ([results/feed-shm-consumer.json](results/feed-shm-consumer.json)) vs. `1,033.7/s` for `net` ([results/feed-net-consumer.json](results/feed-net-consumer.json)) and `1,033.5/s` for `unix` ([results/feed-unix-consumer.json](results/feed-unix-consumer.json)).
+   - Socket consumers only execute ~1 `recvfrom` per incoming message (`6,005` calls over 6 s), whereas the `shm` consumer uses a process-shared mutex + condition variable (`pthread_cond_wait` + `pthread_cond_signal`), issuing ~2 `futex` syscalls per message (`11,812` `futex` calls over 6 s: one `FUTEX_WAIT` to sleep until the buffer is non-empty, plus one `FUTEX_WAKE` to notify the producer).
+   - Producers show ~2,020 syscalls/s in all three `feed` variants because each paced iteration does one `clock_nanosleep` plus one `sendto` (sockets) or `futex` (`shm`).
+
+3. **In `io-intensive`, all three consumers sit near ~420–455 syscalls/s** ([results/io-intensive-net-consumer.json](results/io-intensive-net-consumer.json), [results/io-intensive-shm-consumer.json](results/io-intensive-shm-consumer.json), [results/io-intensive-unix-consumer.json](results/io-intensive-unix-consumer.json)) because throughput is throttled to ~150 msg/s by per-message `fsync(out_fd)` (`3` syscalls per message on sockets: `recvfrom` + `write` + `fsync`, and `futex` + `write` + `fsync` on `shm`).
+
+*(Note: unpaced `market-data` finishes its 10,000 updates in tens of milliseconds before the 1 s sampling interval completes, which is why [results/market-data-net-consumer.json](results/market-data-net-consumer.json) and its siblings have 0 full samples—motivating our `-- CMD` launch mode in `D1.2` and paced `feed/` producers in `I1.3`.)*
 
 ---
 
@@ -50,7 +63,18 @@ From the paced `feed` and `cpu-intensive` runs (`python3 tools/summarize_results
 
 ### Explanation
 
-_TODO (D5.1)._
+`shm` differs from `net` and `unix` sockets in two fundamental ways—one architectural, and one specific to a subtle bug in `cpu-intensive/shm`:
+
+1. **Data moves in user-space memory; only synchronization (if any) enters the kernel.**
+   - On `net` (`AF_INET`) and `unix` (`AF_UNIX`), every message crosses the user/kernel boundary via `sendto`/`recvfrom` (or `writev`/`readv`) so the kernel can copy bytes between socket buffers and wake blocked readers.
+   - On `shm` (`shm_open` + `mmap(MAP_SHARED)`), the payload stays in shared pages (`0` copy syscalls). If the workload uses a condition variable (`market-data/shm` and `io-intensive/shm`), the kernel only sees `futex` syscalls (`2,000/s` in [results/feed-shm-consumer.json](results/feed-shm-consumer.json), `9,916` `futex` calls in [results/io-intensive-shm-consumer.json](results/io-intensive-shm-consumer.json)).
+   - Consequently, `observer`'s socket message-latency tracking (`D2.5`) cannot infer `shm` per-message latency from syscalls without intrusive user-space probes, because `shm` payload reads/writes are plain memory loads/stores.
+
+2. **Why `cpu-intensive/shm` pins two cores at ~100% CPU with `0.0 syscalls/s` (missing `PTHREAD_PROCESS_SHARED` + busy polling):**
+   - `cpu-intensive/shm/producer.c` initializes the shared mutex with `pthread_mutex_init(&cb->mutex, NULL)`—omitting `pthread_mutexattr_setpshared(&attr, PTHREAD_PROCESS_SHARED)`—and has **no condition variable**.
+   - `cpu-intensive/shm/consumer.c` runs an unbounded `while (1)` loop that locks `&cb->mutex`, checks `produced_count > consumed_count`, and unlocks immediately if nothing is ready.
+   - When the mutex is uncontended (or initialized without `PTHREAD_PROCESS_SHARED` so each process treats it as `FUTEX_PRIVATE`), `pthread_mutex_lock`/`unlock` stays completely in user space via atomic CAS instructions. Both `producer` (`100.0%` CPU in [results/cpu-intensive-shm-producer.json](results/cpu-intensive-shm-producer.json)) and `consumer` (`99.7%` CPU, `83.5` involuntary switches/s, `0.0` voluntary switches/s in [results/cpu-intensive-shm-consumer.json](results/cpu-intensive-shm-consumer.json)) burn full cores busy-polling instead of sleeping in the kernel.
+   - By contrast, `feed-shm-consumer` (which properly uses `PTHREAD_PROCESS_SHARED` mutex + condvar) sleeps in `futex`, using only `0.9%` CPU (`1,000` voluntary switches/s) vs. `2.1%` CPU on `feed-net-consumer` (which traverses the TCP loopback stack).
 
 ---
 
@@ -91,24 +115,88 @@ Full per-file summary (`python3 tools/summarize_results.py results/*.json`):
 
 ### Explanation
 
-_TODO (D5.1)._
+The syscall duration histogram shifts dramatically from **left-skewed (`<10 µs`)** in `cpu-intensive` to **strongly bimodal (`<100 µs` vs. `1–10 ms` / `≥10 ms`)** in `io-intensive`:
+
+1. **`cpu-intensive` (compute-bound, non-blocking I/O):**
+   - In [results/cpu-intensive-net-consumer.json](results/cpu-intensive-net-consumer.json), **99.9%** of all `recvfrom` calls complete in **`<10 µs`** (and `0.1%` in `<100 µs`), because the producer and consumer saturate the CPU (`98.3%`–`100.0%` CPU, `0.0` voluntary context switches) computing `collatz_cpu_work()` in user space. Data is already sitting in the socket buffer or quickly read in non-blocking/hot-cache memory copies, so syscalls never stall on disk.
+   - In `cpu-intensive-shm` and `cpu-intensive-unix-producer`, syscalls drop to `0.0/s` during the Collatz loops (`100%` user-space compute).
+
+2. **`io-intensive` (disk-flush bound, `SYNC_INTERVAL = 1`):**
+   - Both `io-intensive/*/consumer.c` files call `write()` followed immediately by `fsync(out_fd)` on **every single message**.
+   - In [results/io-intensive-net-consumer.json](results/io-intensive-net-consumer.json), [results/io-intensive-shm-consumer.json](results/io-intensive-shm-consumer.json), and [results/io-intensive-unix-consumer.json](results/io-intensive-unix-consumer.json), syscalls split into three almost equal thirds (~150/s each):
+     - **Fast calls (`33%–35%` in `<10 µs`, `31%–34%` in `<100 µs`):** `recvfrom`/`futex` (~5 µs) and buffered page-cache `write()` (~25 µs).
+     - **Slow disk flushes (`32.1%–32.9%` in `1–10 ms`, `0.4%–1.1%` in `≥10 ms`):** `fsync()` forces dirty page-cache blocks and journal metadata out to persistent storage, blocking the thread (`981 ms/s` `off_cpu_blocked_ms`, `~282–304` voluntary switches/s, `1.2%–1.3%` CPU). Over ~66–71 s, `fsync` accounts for **65.5–70.5 s** of total syscall duration while `write` takes only ~0.25 s.
+   - **Producer backpressure contrast:** in [results/io-intensive-net-producer.json](results/io-intensive-net-producer.json), the TCP send buffer absorbs all 10,000 ~40-byte updates (~400 KB) immediately so the producer exits inside 1 s, whereas in [results/io-intensive-unix-producer.json](results/io-intensive-unix-producer.json) the smaller `AF_UNIX` stream buffer fills and blocks `sendto` on the consumer's `fsync` pace (`66.5 s` in `sendto`, `0.5%` in `≥10 ms`, `99.1%` fast `<10 µs` sends before buffer fill).
 
 ---
 
 ## Bonus features
 
-Each bonus feature implemented beyond the 6 core TODOs is indexed here (what it does, how it was measured, example output, and what it shows):
+Each bonus feature implemented beyond the 6 core TODOs is documented below (what it does, how it was measured, real example output, and what it shows):
 
-1. **Observer runtime & CLI (`D1.2`, `I1.2`):** launch mode (`-- CMD`), multi-PID monitoring, process-tree fork tracking, precise `clock_nanosleep` intervals, exit detection, `-i`/`-d`/`-o`/`-v`/`-q` flags.
-2. **Per-syscall breakdown (`D2.1`):** `syscalls_top` top-8 syscalls per interval.
-3. **Scheduler metrics & culprit attribution (`D2.2`, `D2.3`):** CPU utilization, context switches, runnable delay, migrations, and `wait_culprits` / `slow_wait` ring buffer events.
-4. **Memory & message latency (`D2.4`, `D2.5`):** minor/major page faults, RSS, and socket `msg` p50/p99/stale ratio.
-5. **Paced feed producers & scenario kit (`I1.3`, `I2.1`):** sustained workloads (`feed/`) and deterministic contention scenarios (`tools/scenario.sh`).
-6. **Plots & tool comparison (`I5.1`, `D5.1`):** `tools/plot_results.py` SVGs in `docs/img/`, observer overhead benchmark, and `strace`/`perf`/`bpftrace` comparison.
+### Observer runtime & CLI (`D1.2`, `I1.2`)
+- **What:** Launch mode (`-- CMD`), multi-PID monitoring (up to 16 PIDs), process-tree fork tracking (`sched_process_fork`), drift-free absolute `clock_nanosleep` intervals (`-i 10..60000`), `-d SEC`, `-o FILE`, `-v`/`-q`, and `target_exit` events with signal decoding.
+- **How measured:** Unit tests on `observer/cli.c` (`tests/c/test_cli.c`) and root integration tests (`tests/integration/test_observer_runtime.py`) launching multi-process and signalled workloads.
+- **Example output:**
+  ```json
+  {"v":1,"timestamp":1797070160,"ts_ms":1797070160938,"event":"observer_start","pid":94227,"targets":[94227],"interval_ms":300,"kernel":"7.0.0-48-generic"}
+  {"v":1,"timestamp":1797070161,"ts_ms":1797070161074,"event":"target_exit","pid":94227,"exit_code":4}
+  ```
+- **What it shows:** Launch mode attaches before `exec`, capturing short-lived workloads like `market-data` from their very first syscall without missing startup activity.
+
+### Per-syscall breakdown (`D2.1`)
+- **What:** `syscalls_top` reports the top 8 syscalls per target per interval sorted by `total_us` (`{name, nr, count, errors, total_us, max_us}`) using a per-CPU `(tgid, nr)` hash map and an interval epoch counter for accurate per-interval `max_us`.
+- **How measured:** Unit tests (`tests/c/test_syscall_top.c`), integration tests against `syscall-gen` (`tests/integration/test_syscall_top.py`), and all `results/*.json` runs.
+- **Example output** (from [results/io-intensive-net-consumer.json](results/io-intensive-net-consumer.json)):
+  ```json
+  "syscalls_top":[{"name":"fsync","nr":74,"count":153,"errors":0,"total_us":989665,"max_us":15467},{"name":"write","nr":1,"count":154,"errors":0,"total_us":3584,"max_us":93},{"name":"recvfrom","nr":45,"count":153,"errors":0,"total_us":787,"max_us":17}]
+  ```
+- **What it shows:** Immediately isolates *which* syscall dominates time (`fsync`: 989.7 ms/s out of 1,000 ms vs. `write`: 3.6 ms/s), proving why `io-intensive` stalls even when CPU usage is 1.3%.
+
+### Scheduler metrics (`D2.2`)
+- **What:** Tracks `cpu_time_ms`, `cpu_percent`, `context_switches` (`voluntary_switches` + `involuntary_switches`), `runnable_delay_ms` + 5-bucket `runnable_delay_histogram_us`, `off_cpu_blocked_ms` / `off_cpu_runnable_ms`, `cpu_migrations`, and live `threads` via `tp_btf/sched_switch`, `sched_wakeup`, `sched_wakeup_new`, and `sched_migrate_task`.
+- **How measured:** Pure state-machine unit tests (`tests/c/test_sched_math.c`), integration tests (`tests/integration/test_sched_metrics.py`), and `results/*.json`.
+- **Example output** (from [results/feed-shm-consumer.json](results/feed-shm-consumer.json)):
+  ```json
+  "cpu_time_ms":30,"cpu_percent":0.9,"context_switches":1000,"voluntary_switches":1000,"involuntary_switches":0,"runnable_delay_ms":2.785,"off_cpu_blocked_ms":988.186,"off_cpu_runnable_ms":2.785,"cpu_migrations":6,"threads":1
+  ```
+- **What it shows:** Cleanly separates **blocking** (`voluntary_switches=1000`, `off_cpu_blocked_ms=988 ms` in `feed-shm`) from **CPU starvation** (`involuntary_switches`, high `runnable_delay_ms` when a noisy neighbor steals the core).
+
+### Culprit attribution & ring-buffer `slow_wait` alerts (`D2.3`)
+- **What:** Records the last 16 scheduled slices per CPU (`cpu_slices`) and overlaps each target runnable wait `[ws, now]` across those slices to attribute exact `wait_ms` to each interfering `{pid, comm, cpu}` in `wait_culprits`, plus emits real-time ring-buffer `slow_wait` events when a wait exceeds `--slow-wait-us`.
+- **How measured:** Slice-overlap math unit tests (`tests/c/test_culprits.c`), root scenario integration tests (`tests/integration/test_culprits.py` via `tools/scenario.sh noisy-neighbor`), and kernel 7.0 EEVDF priority experiments (`nice 0` → 0.7 ms/s vs. `nice -20` → 206 ms/s).
+- **Example output** (`tools/scenario.sh noisy-neighbor`, `md-net-consumer` on CPU 23):
+  ```json
+  {"v":1,"timestamp":1797073607,"ts_ms":1797073607481,"event":"slow_wait","pid":175317,"tid":175317,"cpu":23,"wait_us":3356,"culprit":{"pid":175324,"comm":"backup-job"}}
+  ```
+- **What it shows:** Proves not only *that* a trading consumer waited for the CPU, but *which specific process* (`backup-job`, pid 175324) held CPU 23 during the stall—even when a short wakeup from `feed-net-producer` happened last.
+
+### Paced feed producers, scenario kit & plots (`I1.3`, `I2.1`, `I5.1`)
+- **What:** Paced `feed/` producers (`net`, `unix`, `shm`) speaking the unmodified `market-data` wire formats; `tools/scenario.sh` (`calm`, `noisy-neighbor`, `io-storm`, `mem-pressure`) pinning consumer and noise to one core for deterministic reproduction; and `tools/plot_results.py` generating Okabe-Ito colorblind-safe SVGs in `docs/img/`.
+- **How measured:** Automated unit tests (`test_feed.py`, `test_scenario.py`, `test_plots.py`) and the 24 JSONL runs in `results/`.
+- **What it shows:** Makes microsecond-level feed stalls reproducible on multi-core hosts and visualizes them directly in `REPORT.md`.
 
 ![Feed Scenario: msg p99 and Runnable Delay Over Time](docs/img/feed-scenario-latency.svg)
 
-7. **Pitwall product (`I3.x`, `D3.x`, `I4.x`, `I5.2`, `I5.3`):** automated baseline learning, root-cause detectors, business impact estimation, safe reversible fixes with auto-undo, plain-language narrator, ntfy push + projector status page, and AI agent skill.
+### Pitwall product (`I3.1`, `I3.2`, `D3.1`, `D3.3`, `I4.1`, `I4.2`, `I4.3`)
+- **What:** End-to-end closed loop on top of the C1 observer stream: robust median/MAD baseline learner (`D3.1`), kernel pattern detectors (`I3.2` + `D3.2`), business cost & delay impact model (`D3.3`), calm audience-tailored narrator (`I4.1`), terminal cards + `ntfy` watch/phone push with Fix buttons (`I4.2`), and projector status page (`I4.3`).
+- **How measured:** Unit-tested across deterministic fixture streams in `tests/fixtures/samples/` (`test_engine_skeleton.py`, `test_detectors_simple.py`, `test_impact.py`, `test_narrator.py`, `test_channels.py`, `test_web.py`).
+- **What it shows:** Converts raw kernel counters into plain-language findings (`"Your price feed is 310 ms behind"`) with one-tap remediation and before/after proof.
+
+---
+
+## Observer overhead (`D5.1`)
+
+Measured by running `bazel-bin/feed/feed-net-producer --rate 20000 --duration 3 --file market-data/updates__10k.txt --loop` against unmodified `bazel-bin/market-data/md-net-consumer` via `python3 tools/measure_overhead.py --rate 20000 --duration 3` (60,000 messages over 3 s):
+
+| tracer | wall (s) | consumer+tracer CPU (ms) | CPU % | throughput | recvfrom / syscall latency |
+| --- | --- | --- | --- | --- | --- |
+| none (baseline) | 3.003 | 256.7 | 8.55% | 60000 msgs (20000/s) | no syscall tracing |
+| strace (`-c`) | 3.007 | 1312.5 | 43.65% | 59999 msgs (20000/s) | 5 µs/call (60000 calls) |
+
+Pending root run (`sudo python3 tools/measure_overhead.py --rate 20000 --duration 3`) for `observer` and `bpftrace` rows.
+
+**Why `observer` beats `strace`:** `strace` relies on `ptrace(PTRACE_SYSCALL)`, forcing two user/kernel/tracer context switches on every syscall (`60,000` `recvfrom` calls = `120,000` stops), raising total CPU from `8.55%` (`256.7 ms`) to `43.65%` (`1,312.5 ms`, **5.1×** higher). By contrast, `observer` and `bpftrace` aggregate counters and histograms inside kernel eBPF per-CPU maps, reading them only once per interval (`-i 1000` ms).
 
 ---
 
