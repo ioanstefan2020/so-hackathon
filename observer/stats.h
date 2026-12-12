@@ -10,6 +10,7 @@
 #include <linux/types.h>
 
 #include "observer.h"
+#include "culprits.h"
 #include "sched.h"
 #include "syscall_top.h"
 
@@ -61,6 +62,20 @@ int format_sample_full(char *buf, size_t len, const struct sample_meta *m,
 		       const struct syscall_stats *s,
 		       const struct sc_top_entry *top, int ntop,
 		       const struct sched_report *sched);
+
+/*
+ * format_sample_full plus "wait_culprits" (D2.3): nculprits entries,
+ * already sorted and cut to the top 5. nculprits < 0 leaves the key out.
+ * Same return values.
+ */
+int format_sample_all(char *buf, size_t len, const struct sample_meta *m,
+		      const struct syscall_stats *s,
+		      const struct sc_top_entry *top, int ntop,
+		      const struct sched_report *sched,
+		      const struct culprit_entry *culprits, int nculprits);
+
+/* Append s as a JSON string (quotes included, escaped). 0 or -ENOSPC. */
+int json_append_str(char *buf, size_t len, size_t *off, const char *s);
 
 int format_observer_start(char *buf, size_t len, long long ts_ms,
 			  const int *pids, int npids, unsigned int interval_ms,

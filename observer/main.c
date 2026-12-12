@@ -59,8 +59,10 @@ struct target {
 	struct sc_counts *sc_prev;     /* [SC_MAX_NR] at the last sample */
 	struct sched_stats sched_cur;  /* scheduler counters, now */
 	struct sched_stats sched_prev; /* at the last sample */
-	__u64 inflight_ns; /* CPU time of slices running right now */
-	__u64 cpu_prev_ns; /* total CPU time at the last sample */
+	__u64 inflight_ns;	   /* CPU time of slices running right now */
+	__u64 cpu_prev_ns;	   /* total CPU time at the last sample */
+	struct culprit_entry *cul; /* wait culprits, this interval */
+	int ncul, culcap;
 };
 
 struct observer {
@@ -71,6 +73,7 @@ struct observer {
 	struct syscall_stats *percpu;
 	struct syscall_nr_stats *nr_percpu;
 	struct sched_stats *sched_percpu;
+	struct culprit_stats *cul_percpu;
 	int ncpus;
 	FILE *out;
 	pid_t child; /* launch mode: the command we started, else 0 */
@@ -157,7 +160,10 @@ static void free_target(struct target *t)
 {
 	free(t->sc_cur);
 	free(t->sc_prev);
+	free(t->cul);
 	t->sc_cur = t->sc_prev = NULL;
+	t->cul = NULL;
+	t->ncul = t->culcap = 0;
 }
 
 /* Decode a wait status (also the format of task->exit_code). */
@@ -185,6 +191,8 @@ static bool all_exited(const struct observer *obs)
 	return true;
 }
 
+static int write_line(struct observer *obs, const char *line, int n);
+
 static int on_event(void *ctx, void *data, size_t size)
 {
 	const struct observer_event *e = data;
@@ -202,6 +210,24 @@ static int on_event(void *ctx, void *data, size_t size)
 			fprintf(stderr, "following child %u (%.16s) of %u\n",
 				e->pid, e->comm, e->ppid);
 		return obs->err;
+	case EV_SLOW_WAIT: {
+		struct slow_wait w = {
+			.pid = e->pid,
+			.tid = e->tid,
+			.cpu = e->cpu,
+			.wait_ns = e->wait_ns,
+			.culprit = e->culprit,
+		};
+		char line[LINE_MAX_LEN];
+
+		memcpy(w.comm, e->comm, sizeof(w.comm));
+		obs->err = write_line(
+			obs, line,
+			format_slow_wait(line, sizeof(line),
+					 now_ns(CLOCK_REALTIME) / NSEC_PER_MSEC,
+					 &w));
+		return obs->err;
+	}
 	case EV_TARGET_EXIT:
 		t = find_target(obs, e->pid);
 		if (!t || t->exited)
@@ -331,6 +357,73 @@ static void read_inflight(struct observer *obs)
 }
 
 /*
+ * Move the culprits map into each target's culprit table: every key is read
+ * and deleted, so the map holds only the interval being measured. Keys of
+ * processes we no longer watch are just deleted. A charge the kernel adds
+ * between the read and the delete of its key is lost (rare, tiny).
+ */
+static int read_culprits(struct observer *obs)
+{
+	const struct bpf_map *map = obs->skel->maps.culprits;
+	size_t vsize = sizeof(*obs->cul_percpu) * obs->ncpus;
+	struct culprit_key key, next, *keys = NULL;
+	int nkeys = 0, cap = 0, i, err;
+	bool first = true;
+
+	while (!(err = bpf_map__get_next_key(map, first ? NULL : &key, &next,
+					     sizeof(next)))) {
+		first = false;
+		key = next;
+		if (nkeys == cap) {
+			struct culprit_key *k;
+
+			cap = cap ? cap * 2 : 64;
+			k = realloc(keys, cap * sizeof(*k));
+			if (!k) {
+				free(keys);
+				return -ENOMEM;
+			}
+			keys = k;
+		}
+		keys[nkeys++] = key;
+	}
+	if (err != -ENOENT) {
+		free(keys);
+		return err;
+	}
+	for (i = 0, err = 0; i < nkeys && !err; i++) {
+		struct target *t = find_target(obs, keys[i].tgid);
+		int n;
+
+		if (bpf_map__lookup_and_delete_elem(map, &keys[i],
+						    sizeof(keys[i]),
+						    obs->cul_percpu, vsize, 0))
+			continue; /* gone meanwhile */
+		if (!t)
+			continue;
+		if (t->ncul + obs->ncpus > t->culcap) {
+			int cap2 = t->culcap * 2 + obs->ncpus + 16;
+			struct culprit_entry *c;
+
+			c = realloc(t->cul, cap2 * sizeof(*c));
+			if (!c) {
+				err = -ENOMEM;
+				break;
+			}
+			t->cul = c;
+			t->culcap = cap2;
+		}
+		n = culprit_add_percpu(t->cul, t->ncul, t->culcap,
+				       keys[i].culprit, obs->cul_percpu,
+				       obs->ncpus);
+		if (n >= 0)
+			t->ncul = n;
+	}
+	free(keys);
+	return err;
+}
+
+/*
  * Read the whole syscall_nrs map into each target's sc_cur. Keys of
  * processes we no longer watch are deleted. epoch is the interval that just
  * ended.
@@ -408,6 +501,9 @@ static int emit_round(struct observer *obs, long long interval_ms)
 	if (err)
 		return err;
 	read_inflight(obs);
+	err = read_culprits(obs);
+	if (err)
+		return err;
 
 	for (i = 0; i < obs->nt; i++) {
 		struct target *t = &obs->t[i];
@@ -415,6 +511,7 @@ static int emit_round(struct observer *obs, long long interval_ms)
 		struct sc_counts *swap;
 		struct sched_report sr;
 		__u64 cpu_now;
+		int ncul;
 
 		err = read_totals(obs, t->pid, &cur);
 		if (err)
@@ -437,9 +534,12 @@ static int emit_round(struct observer *obs, long long interval_ms)
 		t->sched_prev = t->sched_cur;
 		t->cpu_prev_ns = cpu_now;
 
+		ncul = culprit_top(t->cul, t->ncul, CULPRIT_TOP_N);
+		t->ncul = 0;
 		err = write_line(obs, line,
-				 format_sample_full(line, sizeof(line), &m,
-						    &delta, top, ntop, &sr));
+				 format_sample_all(line, sizeof(line), &m,
+						   &delta, top, ntop, &sr,
+						   t->cul, ncul));
 		if (err)
 			return err;
 	}
@@ -721,7 +821,9 @@ int main(int argc, char **argv)
 	obs.percpu = calloc(obs.ncpus, sizeof(*obs.percpu));
 	obs.nr_percpu = calloc(obs.ncpus, sizeof(*obs.nr_percpu));
 	obs.sched_percpu = calloc(obs.ncpus, sizeof(*obs.sched_percpu));
-	if (!obs.percpu || !obs.nr_percpu || !obs.sched_percpu) {
+	obs.cul_percpu = calloc(obs.ncpus, sizeof(*obs.cul_percpu));
+	if (!obs.percpu || !obs.nr_percpu || !obs.sched_percpu ||
+	    !obs.cul_percpu) {
 		perror("observer: calloc");
 		goto out;
 	}
@@ -754,6 +856,7 @@ int main(int argc, char **argv)
 			strerror(errno));
 		goto out;
 	}
+	obs.skel->bss->slow_wait_ns = (__u64)o.slow_wait_us * 1000;
 	for (i = 0; i < obs.nt; i++) {
 		__u32 key = obs.t[i].pid;
 
@@ -829,6 +932,7 @@ out:
 	free(obs.percpu);
 	free(obs.nr_percpu);
 	free(obs.sched_percpu);
+	free(obs.cul_percpu);
 	for (i = 0; i < obs.nt; i++)
 		free_target(&obs.t[i]);
 	free(obs.t);

@@ -60,3 +60,12 @@ cc_test(
         "//observer:stats",
     ],
 )
+
+cc_test(
+    name = "test_culprits",
+    srcs = ["test_culprits.c"],
+    deps = [
+        ":check",
+        "//observer:stats",
+    ],
+)
