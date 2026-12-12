@@ -208,11 +208,18 @@ cmd_finish() {
 		grep -qxF "$f" <<<"$skip" || all+=("$f")
 	done < <(ls tests/c/test_*.c tests/py/test_*.py 2>/dev/null)
 	[ -n "$skip" ] && say "agent-sync: full suite skips other in-progress tasks' tests: $(echo $skip)"
+	# Run it as if this task were already done: the board check
+	# (test_task_cards) must see that finishing it unblocks its dependants.
 	if [ ${#all[@]} -gt 0 ]; then
+		local prev_status
+		prev_status=$($tasks get "$id" status)
+		$tasks set "$id" status done
 		tools/test.sh "${all[@]}" >/dev/null 2>&1 || {
 			tools/test.sh "${all[@]}" 2>&1 | tail -20 >&2
+			$tasks set "$id" status "$prev_status"
 			die "the full unit suite fails - fix before finishing"
 		}
+		$tasks set "$id" status "$prev_status"
 	fi
 	# 4. style on changed C files
 	local base cfiles
