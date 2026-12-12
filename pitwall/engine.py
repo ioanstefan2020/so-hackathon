@@ -192,8 +192,21 @@ def diagnose_file(
     stats: ReaderStats | None = None,
 ) -> list[Finding]:
     """Diagnose an offline C1 JSONL recording and return emitted Findings."""
-    eng = engine if engine is not None else Engine()
-    return eng.run(read_file(path, stats=stats))
+    if engine is not None:
+        return engine.run(read_file(path, stats=stats))
+
+    sim_t = 0.0
+
+    def _clock() -> float:
+        return sim_t
+
+    eng = Engine(ctx=EngineContext(now=_clock))
+    out: list[Finding] = []
+    for rec in read_file(path, stats=stats):
+        if rec.ts_ms > 0:
+            sim_t = max(sim_t, rec.ts_ms / 1000.0)
+        out.extend(eng.process(rec))
+    return out
 
 
 def findings_to_dicts(findings: Iterable[Finding]) -> list[dict[str, Any]]:

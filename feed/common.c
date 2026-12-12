@@ -208,16 +208,23 @@ int feed_run_loop(const struct feed_cfg *cfg, const struct feed_record *recs,
 			break;
 
 		rc = send_fn(ctx, &recs[sent % nrecs]);
-		if (rc < 0)
+		if (rc < 0) {
+			if (feed_stop)
+				break;
 			return -1;
+		}
 		if (rc > 0)
 			break;
 		sent++;
+		if (feed_stop)
+			break;
 
 		timespec_add_ns(&next, period_ns);
-		rc = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next,
-				     NULL);
-		if (rc == EINTR && feed_stop)
+		do {
+			rc = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME,
+					     &next, NULL);
+		} while (rc == EINTR && !feed_stop);
+		if (feed_stop)
 			break;
 	}
 

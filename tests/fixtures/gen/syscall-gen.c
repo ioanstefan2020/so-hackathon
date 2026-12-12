@@ -47,6 +47,7 @@ struct gen_cfg {
 struct worker_arg {
 	const struct gen_cfg *cfg;
 	unsigned long long ops;
+	int err;
 };
 
 static volatile sig_atomic_t stop_flag;
@@ -114,9 +115,9 @@ static int parse_cpus(const char *s, int *a, int *b)
 		return -1;
 	memcpy(buf, s, len);
 	buf[len] = '\0';
-	if (parse_ulong(buf, 0, 4096, &va) < 0)
+	if (parse_ulong(buf, 0, CPU_SETSIZE - 1, &va) < 0)
 		return -1;
-	if (parse_ulong(comma + 1, 0, 4096, &vb) < 0)
+	if (parse_ulong(comma + 1, 0, CPU_SETSIZE - 1, &vb) < 0)
 		return -1;
 	*a = (int)va;
 	*b = (int)vb;
@@ -192,7 +193,8 @@ static int parse_args(int argc, char **argv, struct gen_cfg *cfg)
 				return -1;
 			}
 		} else if (strcmp(a, "--pin") == 0) {
-			if (parse_ulong(argv[++i], 0, 4096, &tmp) < 0) {
+			if (parse_ulong(argv[++i], 0, CPU_SETSIZE - 1, &tmp) <
+			    0) {
 				print_help(argv[0]);
 				return -1;
 			}
@@ -316,8 +318,8 @@ static void op_ctx_destroy(struct op_ctx *ctx)
 		munmap(ctx->touch_map, ctx->touch_bytes);
 }
 
-static void do_one_op(const struct gen_cfg *cfg, struct op_ctx *ctx,
-		      unsigned long long seq)
+static int do_one_op(const struct gen_cfg *cfg, struct op_ctx *ctx,
+		     unsigned long long seq)
 {
 	if (cfg->kind == KIND_GETPID) {
 		syscall(SYS_getpid);
@@ -335,26 +337,30 @@ static void do_one_op(const struct gen_cfg *cfg, struct op_ctx *ctx,
 
 		CPU_ZERO(&set);
 		CPU_SET(cpu, &set);
-		sched_setaffinity(0, sizeof(set), &set);
+		if (sched_setaffinity(0, sizeof(set), &set) < 0)
+			return -1;
 	} else if (cfg->kind == KIND_TOUCH) {
 		volatile char *p;
 
 		if (ctx->touch_off >= ctx->touch_bytes &&
 		    alloc_touch_map(ctx) < 0)
-			return;
+			return -1;
 		p = (volatile char *)(ctx->touch_map + ctx->touch_off);
 		*p = (char)(seq & 0xff);
 		ctx->touch_off += ctx->page_sz;
 	} else if (cfg->kind == KIND_WRITE_SMALL) {
 		if (syscall(SYS_write, ctx->devnull_fd, ctx->buf, 8) < 0)
-			return;
+			return -1;
 	} else if (cfg->kind == KIND_FSYNC) {
-		if ((seq & 0x3ffULL) == 0)
-			lseek(ctx->fsync_fd, 0, SEEK_SET);
+		if ((seq & 0x3ffULL) == 0 &&
+		    lseek(ctx->fsync_fd, 0, SEEK_SET) < 0)
+			return -1;
 		if (write(ctx->fsync_fd, ctx->buf, sizeof(ctx->buf)) < 0)
-			return;
-		fsync(ctx->fsync_fd);
+			return -1;
+		if (fsync(ctx->fsync_fd) < 0)
+			return -1;
 	}
+	return 0;
 }
 
 static void *worker_main(void *arg)
@@ -378,8 +384,10 @@ static void *worker_main(void *arg)
 		return NULL;
 	}
 
-	if (op_ctx_init(&ctx, cfg->kind) < 0)
+	if (op_ctx_init(&ctx, cfg->kind) < 0) {
+		wa->err = 1;
 		return NULL;
+	}
 
 	period_ns = 1000000000LL / (long long)cfg->rate;
 	if (period_ns < 1)
@@ -394,13 +402,15 @@ static void *worker_main(void *arg)
 			if (timespec_ge(&now, &end))
 				break;
 		}
-		do_one_op(cfg, &ctx, ops);
-		ops++;
-		timespec_add_ns(&next, period_ns);
-		rc = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next,
-				     NULL);
-		if (rc == EINTR && stop_flag)
+		if (do_one_op(cfg, &ctx, ops) == 0)
+			ops++;
+		if (stop_flag)
 			break;
+		timespec_add_ns(&next, period_ns);
+		do {
+			rc = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME,
+					     &next, NULL);
+		} while (rc == EINTR && !stop_flag);
 	}
 
 	op_ctx_destroy(&ctx);
@@ -459,12 +469,16 @@ int main(int argc, char **argv)
 	for (i = 0; i < cfg.threads; i++) {
 		args[i].cfg = &cfg;
 		args[i].ops = 0;
+		args[i].err = 0;
 		if (i == 0 && cfg.threads == 1) {
 			worker_main(&args[0]);
 		} else {
 			if (pthread_create(&tids[i], NULL, worker_main,
 					   &args[i]) != 0) {
 				perror("pthread_create");
+				stop_flag = 1;
+				while (--i >= 0)
+					pthread_join(tids[i], NULL);
 				return 1;
 			}
 		}
@@ -475,8 +489,11 @@ int main(int argc, char **argv)
 	}
 
 	clock_gettime(CLOCK_MONOTONIC, &t1);
-	for (i = 0; i < cfg.threads; i++)
+	for (i = 0; i < cfg.threads; i++) {
+		if (args[i].err)
+			return 1;
 		total_ops += args[i].ops;
+	}
 
 	printf("{\"kind\":\"%s\",\"ops\":%llu,\"seconds\":%.3f,\"pid\":%d}\n",
 	       cfg.kind_str, total_ops, timespec_diff_s(&t0, &t1),

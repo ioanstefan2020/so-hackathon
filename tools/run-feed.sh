@@ -27,6 +27,20 @@ consumer | producer) ;;
 *) usage ;;
 esac
 
+case $duration in
+'' | *[!0-9]* | 0)
+	echo "error: duration must be a positive integer: $duration" >&2
+	exit 1
+	;;
+esac
+
+case $rate in
+'' | *[!0-9]* | 0)
+	echo "error: rate must be a positive integer: $rate" >&2
+	exit 1
+	;;
+esac
+
 if [ "$(id -u)" -ne 0 ]; then
 	echo "run-feed.sh needs root to load eBPF. Run: sudo $0 $*" >&2
 	exit 1
@@ -51,11 +65,15 @@ observer_bin=$bin/observer/observer
 data_file=$root/market-data/updates__10k.txt
 
 producer_pid=""
+obs_pid=""
 cleanup() {
 	[ -n "$producer_pid" ] && kill "$producer_pid" 2>/dev/null || true
+	[ -n "$obs_pid" ] && kill "$obs_pid" 2>/dev/null || true
 	wait 2>/dev/null || true
+	[ "$ipc" = shm ] && rm -f /dev/shm/shm-object-name
+	[ "$ipc" = unix ] && rm -f /tmp/producer_consumer.sock
 }
-trap cleanup EXIT
+trap cleanup EXIT INT TERM
 
 [ "$ipc" = shm ] && rm -f /dev/shm/shm-object-name
 [ "$ipc" = unix ] && rm -f /tmp/producer_consumer.sock

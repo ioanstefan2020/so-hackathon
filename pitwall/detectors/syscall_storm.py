@@ -45,16 +45,11 @@ def _storm_sample_metrics(sample: Sample, base_rate: float) -> tuple[float, floa
     if fast_ratio <= MIN_FAST_BUCKET_RATIO:
         return None
 
-    top_by_time = sample.syscalls_top[0]
     top_by_count = max(sample.syscalls_top, key=lambda e: int(e.get("count", 0)))
-    top_name = str(top_by_time.get("name", ""))
     count_name = str(top_by_count.get("name", ""))
-    if top_name in STORM_SYSCALLS:
-        chosen = top_name
-    elif count_name in STORM_SYSCALLS:
-        chosen = count_name
-    else:
+    if count_name not in STORM_SYSCALLS:
         return None
+    chosen = count_name
 
     return (rate, fast_ratio, chosen)
 
@@ -65,7 +60,7 @@ def detect(window: PidWindow, baseline: Baseline, ctx: object) -> list[Finding]:
     if not baseline.ready(window.pid):
         return []
     base_rate = _base_rate(baseline, window.pid)
-    if base_rate is None or base_rate <= 0.0:
+    if base_rate is None or base_rate < 0.0:
         return []
 
     recent = window.last(SUSTAINED_SAMPLES)
@@ -78,7 +73,7 @@ def detect(window: PidWindow, baseline: Baseline, ctx: object) -> list[Finding]:
 
     latest_rate, latest_fast_ratio, top_name = checked[-1]  # type: ignore[misc]
     latest_sample = recent[-1]
-    ratio_vs_base = latest_rate / base_rate
+    ratio_desc = f"{latest_rate / base_rate:.1f}x baseline" if base_rate > 0.0 else "baseline 0/s"
 
     return [
         Finding(
@@ -87,7 +82,7 @@ def detect(window: PidWindow, baseline: Baseline, ctx: object) -> list[Finding]:
             pid=window.pid,
             ts_ms=latest_sample.ts_ms,
             summary=(
-                f"{latest_rate:.0f} syscalls/s ({ratio_vs_base:.1f}x baseline), "
+                f"{latest_rate:.0f} syscalls/s ({ratio_desc}), "
                 f"top syscall {top_name} ({latest_fast_ratio * 100:.0f}% <10us)"
             ),
             evidence=[

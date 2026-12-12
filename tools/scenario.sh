@@ -81,10 +81,14 @@ fi
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root" || exit 1
 
-if ! bazel build //feed/... //tests/fixtures/gen:syscall-gen //market-data/... >/dev/null 2>&1; then
+build_log=$(mktemp)
+if ! bazel build //feed/... //tests/fixtures/gen:syscall-gen //market-data/... >"$build_log" 2>&1; then
+	cat "$build_log" >&2
+	rm -f "$build_log"
 	echo "error: bazel build failed" >&2
 	exit 1
 fi
+rm -f "$build_log"
 
 bin=$root/bazel-bin
 producer_bin=$bin/feed/feed-$ipc-producer
@@ -110,15 +114,23 @@ cleanup() {
 		[ -n "$p" ] && kill -KILL "$p" 2>/dev/null || true
 	done
 	wait 2>/dev/null || true
+	[ "$ipc" = shm ] && rm -f /dev/shm/shm-object-name
+	[ "$ipc" = unix ] && rm -f /tmp/producer_consumer.sock
 }
 
-on_signal() {
+on_int() {
 	cleanup
 	exit 130
 }
 
+on_term() {
+	cleanup
+	exit 143
+}
+
 trap cleanup EXIT
-trap on_signal INT TERM
+trap on_int INT
+trap on_term TERM
 
 [ "$ipc" = shm ] && rm -f /dev/shm/shm-object-name
 [ "$ipc" = unix ] && rm -f /tmp/producer_consumer.sock
@@ -127,21 +139,36 @@ taskset -c "$cpu" "$producer_bin" --rate "$rate" --duration "$duration" --file "
 producer_pid=$!
 taskset -pc "$cpu" "$producer_pid" >/dev/null 2>&1 || true
 
+ready=0
 if [ "$ipc" = unix ]; then
 	for _ in $(seq 1 60); do
-		[ -S /tmp/producer_consumer.sock ] && break
+		if [ -S /tmp/producer_consumer.sock ]; then
+			ready=1
+			break
+		fi
 		sleep 0.05
 	done
 elif [ "$ipc" = shm ]; then
 	for _ in $(seq 1 60); do
-		[ -e /dev/shm/shm-object-name ] && break
+		if [ -e /dev/shm/shm-object-name ]; then
+			ready=1
+			break
+		fi
 		sleep 0.05
 	done
 else
 	for _ in $(seq 1 60); do
-		grep -qE ':2EFA .* 0A ' /proc/net/tcp 2>/dev/null && break
+		if grep -qE ':2EFA .* 0A ' /proc/net/tcp 2>/dev/null; then
+			ready=1
+			break
+		fi
 		sleep 0.05
 	done
+fi
+
+if [ "$ready" -eq 0 ]; then
+	echo "error: producer not ready within 3s ($ipc)" >&2
+	exit 1
 fi
 
 if ! kill -0 "$producer_pid" 2>/dev/null; then
@@ -155,6 +182,10 @@ taskset -pc "$cpu" "$consumer_pid" >/dev/null 2>&1 || true
 
 printf '{"scenario":"%s","consumer":%d,"producer":%d,"noise":null,"cpu":%d}\n' \
 	"$scenario" "$consumer_pid" "$producer_pid" "$cpu"
+
+if [ "$scenario" != calm ] && [ "$noise_at" -ge "$duration" ]; then
+	echo "warning: --noise-at ($noise_at) >= --duration ($duration); running without noise" >&2
+fi
 
 if [ "$scenario" != calm ] && [ "$noise_at" -lt "$duration" ]; then
 	if [ "$noise_at" -gt 0 ]; then

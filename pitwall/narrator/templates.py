@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from pitwall.impact import fmt_money, fmt_ms
@@ -57,16 +58,45 @@ _OPS_CAUSES: dict[str, str] = {
 
 _PLAIN_METRIC_LABELS: dict[str, str] = {
     "runnable_delay_ms": "CPU wait",
+    "off_cpu_runnable_ms": "CPU wait",
     "msg.p99_us": "tail message latency",
     "msg.p50_us": "median message latency",
     "syscalls_per_s": "kernel call rate",
     "syscall_count": "kernel call rate",
     "fsync_per_s": "disk flush rate",
+    "futex_per_s": "lock waits",
     "cpu_migrations": "CPU core moves",
+    "cpu_migrations_per_s": "CPU core moves",
     "minor_page_faults": "memory page allocations",
+    "minor_page_faults_per_s": "memory page allocations",
     "major_page_faults": "disk-backed memory loads",
+    "major_page_faults_per_s": "disk-backed memory loads",
+    "voluntary_switches_per_s": "wait switches",
+    "involuntary_switches_per_s": "CPU preemptions",
     "off_cpu_blocked_ms": "I/O wait time",
 }
+
+_JARGON_SUBS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bsyscall(?:s|_per_s|_count)?\b", re.IGNORECASE), "kernel call"),
+    (re.compile(r"\bfutex(?:_per_s)?\b", re.IGNORECASE), "lock wait"),
+    (re.compile(r"\brunnable\b", re.IGNORECASE), "waiting for CPU"),
+    (re.compile(r"\bpage fault(?:s)?\b", re.IGNORECASE), "memory load"),
+    (re.compile(r"\btgid\b", re.IGNORECASE), "process"),
+    (re.compile(r"\bebpf\b", re.IGNORECASE), "kernel probe"),
+    (re.compile(r"\bhistogram\b", re.IGNORECASE), "distribution"),
+    (re.compile(r"\bsched\b", re.IGNORECASE), "scheduler"),
+)
+
+
+def _sanitize_detail(detail: str, audience: str) -> str:
+    if not detail or audience == "dev":
+        return detail
+    out = detail
+    for raw_key, plain in _PLAIN_METRIC_LABELS.items():
+        out = out.replace(raw_key, plain)
+    for pat, repl in _JARGON_SUBS:
+        out = pat.sub(repl, out)
+    return " ".join(out.split())
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -122,10 +152,16 @@ def _fix_phrase(fix: dict[str, Any], audience: str) -> str:
     rev = " (reversible)" if fix.get("reversible") and action != "advice_only" else ""
     if audience == "dev":
         if action == "pin_cpu" and "cpu" in params:
-            return f"Fix: pin_cpu -> CPU {params['cpu']}"
+            cpu_val = str(params["cpu"])
+            if cpu_val == "current":
+                return "Fix: pin_cpu -> current CPU"
+            return f"Fix: pin_cpu -> CPU {cpu_val}"
         return f"Fix: {action} ({desc})" if desc else f"Fix: {action}"
     if action == "pin_cpu" and "cpu" in params:
-        return f"Fix: move to idle CPU {params['cpu']}{rev}"
+        cpu_val = str(params["cpu"])
+        if cpu_val == "current":
+            return f"Fix: keep pinned to current CPU{rev}"
+        return f"Fix: move to idle CPU {cpu_val}{rev}"
     if action == "advice_only" and desc:
         return f"Advice: {desc}"
     return f"Fix: {desc}{rev}" if desc else "Inspect process."
@@ -167,17 +203,26 @@ def narrate_finding(finding: Finding | dict[str, Any], audience: str = "trader")
     delay_title = delay_str or "noticeably"
     delay_ops = delay_str or "extra time"
     fix = d.get("fix") if isinstance(d.get("fix"), dict) else {}
+    fix_params = fix.get("params") if isinstance(fix.get("params"), dict) else {}
+    is_self_contention = (
+        kind == "cpu_contention"
+        and culprit_name is None
+        and fix_params.get("reason") == "self_contention"
+    )
     prefix = "This is probably happening because " if confidence < 0.7 else ""
 
     if audience == "trader":
         title_tmpl = _TRADER_TITLES.get(kind, "Your price feed is slowed down")
         title = title_tmpl.format(delay=delay_title, comm=comm)
-        cause_tmpl = _TRADER_CAUSES.get(kind, "{comm} is experiencing contention")
-        cause = cause_tmpl.format(comm=f"`{comm}`", culprit=culprit_md, delay=delay_title)
-        if prefix:
-            cause = prefix + cause
+        if is_self_contention:
+            cause = f"`{comm}` threads are competing with each other for CPU"
         else:
-            cause = cause + "."
+            cause_tmpl = _TRADER_CAUSES.get(kind, "{comm} is experiencing contention")
+            cause = cause_tmpl.format(comm=f"`{comm}`", culprit=culprit_md, delay=delay_title)
+        if prefix:
+            cause = (prefix + cause).rstrip(".") + "."
+        else:
+            cause = cause.rstrip(".") + "."
         if stale_str and cost_str:
             cost_part = f" Traders saw stale prices {stale_str} of the time (about {cost_str}/hour)."
         elif stale_str:
@@ -190,9 +235,19 @@ def narrate_finding(finding: Finding | dict[str, Any], audience: str = "trader")
 
     elif audience == "ops":
         title_tmpl = _OPS_TITLES.get(kind, "{comm} slowed down")
+        if delay_str is None:
+            title_tmpl = title_tmpl.replace(" ({delay})", "")
         title = title_tmpl.format(comm=comm, delay=delay_title)
-        cause_tmpl = _OPS_CAUSES.get(kind, "{comm} is slowed by {delay}/s.")
-        cause = cause_tmpl.format(comm=f"`{comm}`", culprit=culprit_md, delay=delay_ops)
+        if is_self_contention:
+            if delay_str:
+                cause = f"`{comm}` threads wait {delay_str}/s competing with each other for CPU."
+            else:
+                cause = f"`{comm}` threads are competing with each other for CPU."
+        else:
+            cause_tmpl = _OPS_CAUSES.get(kind, "{comm} is slowed by {delay}/s.")
+            if delay_str is None:
+                cause_tmpl = cause_tmpl.replace("{delay}/s", "noticeable delay")
+            cause = cause_tmpl.format(comm=f"`{comm}`", culprit=culprit_md, delay=delay_ops)
         if prefix:
             cause = prefix + cause[0].lower() + cause[1:] if cause else prefix
         body = f"{cause} {_fix_phrase(fix, 'ops')}."
@@ -288,7 +343,8 @@ def narrate_action(action: dict[str, Any], audience: str = "trader") -> dict[str
     finding_id = str(action.get("finding_id") or "unknown")
     status = str(action.get("status") or "applied")
     verdict = str(action.get("verdict") or "")
-    detail = str(action.get("detail") or "").strip()
+    raw_detail = str(action.get("detail") or "").strip()
+    safe_detail = _sanitize_detail(raw_detail, audience)
     undo_token = str(action.get("undo_token") or "").strip()
     before = action.get("before")
     after = action.get("after")
@@ -297,33 +353,48 @@ def narrate_action(action: dict[str, Any], audience: str = "trader") -> dict[str
     if status == "refused":
         severity = "warn"
         title = "Fix refused by safety guardrail"
-        body = f"Refused: {detail or 'target is protected'}. No changes were made."
+        body = f"Refused: {safe_detail or 'target is protected'}. No changes were made."
         actions = [{"label": "Why?", "action": "why"}]
     elif status == "failed":
         severity = "warn"
         title = "Couldn't apply fix"
-        body = f"Pitwall couldn't apply the fix: {detail or 'insufficient permissions (try sudo)'}."
+        body = f"Pitwall couldn't apply the fix: {safe_detail or 'insufficient permissions (try sudo)'}."
         actions = [{"label": "Why?", "action": "why"}]
-    elif status == "undone" or verdict == "worse":
+    elif status == "undone" and verdict == "worse":
         severity = "warn"
         title = "Undone because latency got worse"
-        body = f"Undone because it got worse. {delta_text} {detail}".strip()
+        body = f"Undone because it got worse. {delta_text or safe_detail}".strip()
+        actions = [{"label": "Why?", "action": "why"}]
+    elif status == "undone":
+        severity = "info"
+        title = "Change undone"
+        body = f"Undone. {safe_detail or 'Previous state restored.'}"
+        actions = [{"label": "Why?", "action": "why"}]
+    elif verdict == "worse":
+        severity = "warn"
+        title = "Latency got worse; rollback failed"
+        body = f"Latency got worse and automatic rollback failed. {delta_text} {safe_detail}".strip()
         actions = [{"label": "Why?", "action": "why"}]
     elif status == "planned":
         severity = "info"
         title = "Dry run: fix planned"
-        body = f"Planned only (dry run): {detail or action.get('action', 'fix')}."
+        body = f"Planned only (dry run): {safe_detail or action.get('action', 'fix')}."
         actions = [{"label": "Why?", "action": "why"}]
     elif verdict == "no_change":
         severity = "info"
         title = "Fix applied, no change measured"
         undo_note = f" Undo token: {undo_token}." if audience == "dev" and undo_token else " Undo anytime."
-        body = f"Applied {detail or 'fix'} with no measurable change yet. {delta_text}{undo_note}".strip()
+        body = f"Applied fix with no measurable change yet. {delta_text or safe_detail}{undo_note}".strip()
         actions = [{"label": "Undo", "action": "undo"}, {"label": "Why?", "action": "why"}]
+    elif status == "applied" and not verdict:
+        severity = "info"
+        title = "Fix applied; checking latency"
+        body = f"Applied {safe_detail or 'fix'}. Checking whether latency improves. Undo anytime."
+        actions = [{"label": "Undo", "action": "undo"}]
     else:
         severity = "info"
         title = "Fixed. Latency is back to normal"
-        body = f"Fixed. {delta_text or detail} Undo anytime.".strip()
+        body = f"Fixed. {delta_text or safe_detail} Undo anytime.".strip()
         actions = [{"label": "Undo", "action": "undo"}]
 
     return {

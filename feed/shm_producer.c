@@ -3,6 +3,7 @@
  * Paced POSIX shared-memory feed producer speaking market-data/shm wire format.
  */
 #define _POSIX_C_SOURCE 200809L
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -28,8 +29,17 @@ static int shm_send_one(void *ctx, const struct feed_record *rec)
 
 	pthread_mutex_lock(&info->mutex);
 	while (info->nr_produced - info->nr_consumed == FEED_SHM_BUFFER_LIMIT &&
-	       !feed_stop)
-		pthread_cond_wait(&info->cond, &info->mutex);
+	       !feed_stop) {
+		struct timespec wt;
+
+		clock_gettime(CLOCK_REALTIME, &wt);
+		wt.tv_nsec += 50000000L;
+		if (wt.tv_nsec >= 1000000000L) {
+			wt.tv_nsec -= 1000000000L;
+			wt.tv_sec += 1;
+		}
+		pthread_cond_timedwait(&info->cond, &info->mutex, &wt);
+	}
 	if (feed_stop) {
 		pthread_mutex_unlock(&info->mutex);
 		return 1;
@@ -67,12 +77,14 @@ int main(int argc, char **argv)
 	}
 	if (ftruncate(fd, sizeof(struct feed_shm_info)) < 0) {
 		perror("ftruncate");
+		shm_unlink(FEED_SHM_NAME);
 		goto out;
 	}
 	ptr = mmap(NULL, sizeof(struct feed_shm_info), PROT_READ | PROT_WRITE,
 		   MAP_SHARED, fd, 0);
 	if (ptr == MAP_FAILED) {
 		perror("mmap");
+		shm_unlink(FEED_SHM_NAME);
 		goto out;
 	}
 

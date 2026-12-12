@@ -54,7 +54,10 @@ int main(int argc, char **argv)
 
 	memset(&addr, 0, sizeof(addr));
 	addr.sin_family = AF_INET;
-	addr.sin_addr.s_addr = htonl(INADDR_ANY);
+	if (inet_pton(AF_INET, FEED_NET_IP, &addr.sin_addr) != 1) {
+		fprintf(stderr, "invalid bind address\n");
+		goto out;
+	}
 	addr.sin_port = htons(FEED_NET_PORT);
 
 	if (bind(server_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {

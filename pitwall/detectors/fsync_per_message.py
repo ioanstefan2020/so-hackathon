@@ -27,8 +27,8 @@ def _fsync_sample_metrics(sample: Sample) -> tuple[str, float, float] | None:
 
     best = max(sync_entries, key=lambda e: float(e.get("total_us", 0)))
     name = str(best.get("name", "fsync"))
-    count = int(best.get("count", 0))
-    total_us = float(best.get("total_us", 0))
+    count = sum(int(e.get("count", 0)) for e in sync_entries)
+    total_us = sum(float(e.get("total_us", 0)) for e in sync_entries)
 
     interval_s = sample.interval_ms / 1000.0
     rate = count / interval_s

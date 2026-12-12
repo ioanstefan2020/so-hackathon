@@ -408,8 +408,8 @@
               whyEl.textContent = latestState.why;
               whyEl.classList.remove("hidden");
             }
-          }
-          if (!res.ok) {
+            buttons.forEach((b) => { b.disabled = false; });
+          } else if (!res.ok) {
             buttons.forEach((b) => { b.disabled = false; });
           }
         } catch (_err) {

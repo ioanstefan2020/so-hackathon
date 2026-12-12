@@ -65,8 +65,12 @@ class ParsedStream:
     slow_wait_elapsed_s: tuple[float, ...]
 
 
+def _esc(s: str) -> str:
+    return escape(s, {'"': "&quot;"})
+
+
 def _is_num(val: Any) -> bool:
-    return isinstance(val, (int, float)) and not isinstance(val, bool)
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
 
 
 def parse_stream(path: Path) -> ParsedStream:
@@ -265,9 +269,9 @@ def _text(
     if weight != "normal":
         attrs.append(f'font-weight="{weight}"')
     if cls:
-        attrs.append(f'class="{escape(cls)}"')
+        attrs.append(f'class="{_esc(cls)}"')
     if transform:
-        attrs.append(f'transform="{escape(transform)}"')
+        attrs.append(f'transform="{_esc(transform)}"')
     return f"<text {' '.join(attrs)}>{escape(content)}</text>"
 
 
@@ -449,8 +453,8 @@ def render_histogram_svg(streams: list[ParsedStream]) -> str:
                 by = plot_y + plot_h - bh
                 color = _color_for_ipc(ipc, all_ipcs.index(ipc) if ipc in all_ipcs else s_idx)
                 lines.append(
-                    f'<rect class="bar" data-workload="{escape(workload)}" data-ipc="{escape(ipc)}" '
-                    f'data-bucket="{escape(b_label)}" x="{bx:.1f}" y="{by:.1f}" '
+                    f'<rect class="bar" data-workload="{_esc(workload)}" data-ipc="{_esc(ipc)}" '
+                    f'data-bucket="{_esc(b_label)}" x="{bx:.1f}" y="{by:.1f}" '
                     f'width="{bar_w:.1f}" height="{bh:.1f}" rx="2" fill="{color}"/>'
                 )
                 if pct >= 5.0 and n_series <= 3 and bar_w >= 16:
@@ -595,8 +599,8 @@ def render_syscalls_over_time_svg(streams: list[ParsedStream]) -> str:
                 coords.append(f"{cx:.1f},{cy:.1f}")
             if len(coords) >= 2:
                 lines.append(
-                    f'<polyline class="series-line" data-workload="{escape(workload)}" '
-                    f'data-ipc="{escape(ipc)}" fill="none" stroke="{color}" stroke-width="2.2" '
+                    f'<polyline class="series-line" data-workload="{_esc(workload)}" '
+                    f'data-ipc="{_esc(ipc)}" fill="none" stroke="{color}" stroke-width="2.2" '
                     f'points="{" ".join(coords)}"/>'
                 )
             if len(pts) <= 35:
@@ -751,6 +755,7 @@ def render_feed_latency_svg(
         ]
         _draw_legend(lines, legend_items, width - right_pad, 24)
 
+    labeled_markers = False
     for title, attr, base_color, py, ph in panels:
         lines.append(
             f'<rect class="panel-bg" x="{pad_x}" y="{py}" width="{plot_w}" height="{ph}" '
@@ -823,17 +828,24 @@ def render_feed_latency_svg(
             ]
             if len(coords) >= 2:
                 lines.append(
-                    f'<polyline class="series-line" data-metric="{escape(attr)}" fill="none" '
+                    f'<polyline class="series-line" data-metric="{_esc(attr)}" fill="none" '
                     f'stroke="{color}" stroke-width="2.2" points="{" ".join(coords)}"/>'
                 )
+            elif len(coords) == 1:
+                cx, cy = coords[0].split(",", 1)
+                lines.append(
+                    f'<circle class="series-point" data-metric="{_esc(attr)}" cx="{cx}" cy="{cy}" '
+                    f'r="3.5" fill="{color}"/>'
+                )
 
+        panel_labeled = False
         if eff_noise is not None:
             nx = pad_x + min(1.0, max(0.0, eff_noise / max_t)) * plot_w
             lines.append(
                 f'<line class="marker-noise" x1="{nx:.1f}" y1="{py}" x2="{nx:.1f}" y2="{py + ph}" '
                 f'stroke="{NOISE_COLOR}" stroke-width="1.8" stroke-dasharray="5,3"/>'
             )
-            if py < 150:
+            if not labeled_markers:
                 lines.append(
                     _text(
                         nx + 4,
@@ -844,6 +856,7 @@ def render_feed_latency_svg(
                         weight="700",
                     )
                 )
+                panel_labeled = True
 
         if eff_fix is not None:
             fx = pad_x + min(1.0, max(0.0, eff_fix / max_t)) * plot_w
@@ -851,7 +864,7 @@ def render_feed_latency_svg(
                 f'<line class="marker-fix" x1="{fx:.1f}" y1="{py}" x2="{fx:.1f}" y2="{py + ph}" '
                 f'stroke="{FIX_COLOR}" stroke-width="1.8" stroke-dasharray="5,3"/>'
             )
-            if py < 150:
+            if not labeled_markers:
                 lines.append(
                     _text(
                         fx + 4,
@@ -862,6 +875,10 @@ def render_feed_latency_svg(
                         weight="700",
                     )
                 )
+                panel_labeled = True
+
+        if panel_labeled:
+            labeled_markers = True
 
     axis_y = 286 + 175
     lines.append(
