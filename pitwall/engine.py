@@ -59,7 +59,7 @@ class Engine:
             self.detectors = get_detectors()
         self.impact_fn: ImpactFn = impact_fn if impact_fn is not None else identity_impact
         self._comms: dict[int, str] = {}
-        self._last_emitted: dict[tuple[str, int], tuple[float, int]] = {}
+        self._last_emitted: dict[tuple[str, int], tuple[float, int, frozenset]] = {}
         self._verifier = verifier
         self._on_verified = on_verified
         self._audience = audience
@@ -84,12 +84,22 @@ class Engine:
         now = self.ctx.now()
         key = (finding.kind, finding.pid)
         rank = SEVERITY_RANK.get(finding.severity, 0)
+        culprit = finding.culprit.pid if finding.culprit is not None else None
         prev = self._last_emitted.get(key)
+        named: frozenset = frozenset()
         if prev is not None:
-            prev_t, prev_rank = prev
-            if (now - prev_t) < self.ctx.cooldown_s and rank <= prev_rank:
+            prev_t, prev_rank, named = prev
+            in_cooldown = (now - prev_t) < self.ctx.cooldown_s
+            # A culprit we haven't named yet is news, not a repeat: e.g. a vague
+            # "another job" finding must not hide "backup-job holds your CPU".
+            new_culprit = culprit is not None and culprit not in named
+            if in_cooldown and rank <= prev_rank and not new_culprit:
                 return False
-        self._last_emitted[key] = (now, rank)
+            if not in_cooldown:
+                named = frozenset()
+        if culprit is not None:
+            named = named | {culprit}
+        self._last_emitted[key] = (now, rank, named)
         return True
 
     def process(self, item: Sample | Event) -> list[Finding]:

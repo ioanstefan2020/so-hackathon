@@ -88,8 +88,9 @@ struct observer {
 	bool msg_enabled;
 	int ncpus;
 	FILE *out;
-	pid_t child; /* launch mode: the command we started, else 0 */
-	int err;     /* first fatal error from a callback */
+	pid_t child;	    /* launch mode: the command we started, else 0 */
+	long long start_ns; /* CLOCK_MONOTONIC when counting began */
+	int err;	    /* first fatal error from a callback */
 };
 
 static void on_signal(int sig)
@@ -585,13 +586,16 @@ static int emit_round(struct observer *obs, long long interval_ms)
 	err = read_syscall_nrs(obs, epoch);
 	if (err)
 		return err;
+	/* Read culprits before sched: kernel writes sched before culprits, so
+	 * reading in reverse order prevents culprit totals exceeding delay_ns.
+	 */
+	err = read_culprits(obs);
+	if (err)
+		return err;
 	err = read_sched(obs);
 	if (err)
 		return err;
 	read_inflight(obs);
-	err = read_culprits(obs);
-	if (err)
-		return err;
 	if (obs->msg_enabled) {
 		err = read_msg_stats(obs, epoch);
 		if (err)
@@ -862,7 +866,7 @@ static int run_loop(struct observer *obs, const struct observer_opts *o)
 			max_rounds = 1;
 	}
 
-	last = next = now_ns(CLOCK_MONOTONIC);
+	last = next = obs->start_ns ? obs->start_ns : now_ns(CLOCK_MONOTONIC);
 	while (!stopping) {
 		next += interval;
 		err = wait_until(obs, next);
@@ -1032,6 +1036,12 @@ int main(int argc, char **argv)
 	sigaction(SIGTERM, &sa, NULL);
 	signal(SIGPIPE, SIG_IGN);
 
+	/*
+	 * The first interval starts now, before a launched command is released:
+	 * seeding RSS below walks every task and can take longer than a short
+	 * command's whole run (market-data), which must still be timed.
+	 */
+	obs.start_ns = now_ns(CLOCK_MONOTONIC);
 	if (go_fd >= 0) {
 		err = release(go_fd, err_fd);
 		go_fd = err_fd = -1;

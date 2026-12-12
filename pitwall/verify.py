@@ -217,6 +217,16 @@ class Verifier:
             applied_ts_ms = samples[-1].ts_ms
             cutoff_ms = applied_ts_ms - int(self.before_s * 1000.0)
             before_samples = [s for s in samples if s.ts_ms >= cutoff_ms]
+            # "Before" is the problem, not the calm before it: when the fix
+            # comes seconds after detection, most of the last before_s seconds
+            # are calm and their median would hide the slowdown. Detectors fire
+            # on 3 consecutive samples, so the problem began 2 intervals before
+            # the finding: use every sample from there to the fix (if any).
+            interval_ms = samples[-1].interval_ms or 1000
+            onset_ms = finding.ts_ms - 2 * interval_ms
+            problem = [s for s in samples if s.ts_ms >= onset_ms]
+            if finding.ts_ms and problem:
+                before_samples = problem
         else:
             applied_ts_ms = finding.ts_ms
             before_samples = []

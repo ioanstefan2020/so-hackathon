@@ -28,6 +28,10 @@ class FileSummary:
     avg_cpu_percent: float | None
     avg_runnable_delay_ms: float | None
     avg_msg_p99_us: float | None
+    # True when the run never lasted a full interval (e.g. market-data, done in
+    # tens of ms): the numbers then cover its short samples, over total_ms.
+    partial_only: bool = False
+    total_ms: int = 0
 
 
 def _is_finite_num(val: Any) -> bool:
@@ -45,7 +49,19 @@ def _avg_opt(values: list[float]) -> float | None:
 
 
 def summarize_file(path: Path) -> FileSummary:
-    """Compute exact averages over complete (>=900 ms) C1 sample lines."""
+    """Compute exact averages over complete (>=900 ms) C1 sample lines.
+
+    A run with no complete sample (it ended within its first interval) is
+    summarized over its short samples instead, with partial_only=True.
+    """
+    full = _summarize(path, partial=False)
+    if full.samples > 0:
+        return full
+    part = _summarize(path, partial=True)
+    return part if part.samples > 0 else full
+
+
+def _summarize(path: Path, *, partial: bool) -> FileSummary:
     total_calls = 0
     total_errs = 0
     total_ms = 0
@@ -69,7 +85,7 @@ def summarize_file(path: Path) -> FileSummary:
             interval_ms = obj.get("interval_ms")
             if not isinstance(interval_ms, int) or isinstance(interval_ms, bool):
                 continue
-            if interval_ms < PARTIAL_INTERVAL_MS:
+            if (interval_ms < PARTIAL_INTERVAL_MS) != partial or interval_ms <= 0:
                 continue
             hist = obj.get("syscall_duration_histogram")
             if not isinstance(hist, list) or len(hist) != 5 or not all(_is_nonneg_int(b) for b in hist):
@@ -126,6 +142,8 @@ def summarize_file(path: Path) -> FileSummary:
         avg_cpu_percent=_avg_opt(cpu_vals),
         avg_runnable_delay_ms=_avg_opt(delay_vals),
         avg_msg_p99_us=_avg_opt(p99_vals),
+        partial_only=partial,
+        total_ms=total_ms,
     )
 
 
@@ -176,7 +194,7 @@ def render_markdown(summaries: list[FileSummary]) -> str:
         else:
             row = [
                 s.name,
-                str(s.samples),
+                f"{s.samples} partial ({s.total_ms} ms)" if s.partial_only else str(s.samples),
                 _fmt_num(s.avg_syscalls_per_s, 1),
                 _fmt_num(s.avg_errors_per_s, 1),
                 *(_fmt_num(p, 1) for p in s.hist_pct),

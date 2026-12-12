@@ -72,6 +72,7 @@ cleanup() {
 	wait 2>/dev/null || true
 	[ "$ipc" = shm ] && rm -f /dev/shm/shm-object-name
 	[ "$ipc" = unix ] && rm -f /tmp/producer_consumer.sock
+	return 0 # the test above is false for shm/net; don't make it the exit status
 }
 trap cleanup EXIT INT TERM
 
@@ -104,7 +105,11 @@ if [ "$role" = consumer ]; then
 		done
 	fi
 
-	"$observer_bin" -o "$out" -- "$consumer_bin" >/dev/null
+	# Socket consumers: also measure per-message latency (D2.5). shm has no
+	# per-message syscall, so no msg there.
+	msg_args=()
+	[ "$ipc" != shm ] && msg_args=(--msg-layout "$ipc")
+	"$observer_bin" "${msg_args[@]}" -o "$out" -- "$consumer_bin" >/dev/null
 	wait "$producer_pid" || true
 else
 	"$observer_bin" -o "$out" -- "$producer_bin" --rate "$rate" --duration "$duration" --file "$data_file" --loop >/dev/null &
