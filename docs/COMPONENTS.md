@@ -456,7 +456,7 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 - **Limits:** `watch --duration` on `--stdin` stops once a record arrives at or past the deadline (does not interrupt an idle blocked `stdin` read without input); live `--pid` / `-- CMD` passes `-d SEC` directly to `observer` and requires root. Skill safety rule: always run `pitwall fix apply ... --dry-run` and ask the human before applying.
 - **Tests:** `tools/test.sh tests/py/test_agent_skill.py` (no root; executes every `tests/fixtures` bash block in `.claude/skills/pitwall/SKILL.md` and validates C2/C3 JSON).
 
-## demo (I5.3): 🚧 (code & tests done; pending 2x live rehearsal on demo laptop)
+## demo (I5.3): ✅
 - **What:** One-command live and offline Pitwall demo (`tools/demo.sh`, `python3 -m pitwall demo`, `pitwall/demo.py`) plus shared interactive `LiveSession` (`watch --web`/`--push`/`--auto-fix`) and stage run-of-show (`docs/DEMO.md`).
 - **Run:**
   - `tools/demo.sh --dry-run` (prints timeline, exits 0)
