@@ -30,7 +30,13 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 - **Limits:** one pid; no `observer_start` / `target_exit` lines yet (D1.2). It does not notice when the target exits (D1.2). The first sample can show `unmatched_exits: 1`: a syscall that was already running when we attached (for example a sleep) exits without a recorded entry. That's expected. The entry map holds 16384 threads; past that, `start_failures` counts what was lost.
 - **Tests:** `tools/test.sh tests/c/test_stats.c` (no root); `sudo tools/test.sh --integration tests/integration/test_syscall_counts.py` (needs syscall-gen from I1.1).
 
-## observer CLI parser (I1.2): ⬜
+## observer CLI parser (I1.2): ✅
+- **What:** Pure C command-line argument parser (`//observer:cli`, `observer/cli.h`, `observer/cli.c`) implementing contract C5 with no libbpf dependency or global state.
+- **API:** `int observer_parse_args(int argc, char **argv, struct observer_opts *o, char *err, size_t errlen);` — returns `0` on success, `-1` on error with a NUL-terminated diagnostic in `err`.
+- **Input:** `argc`/`argv` supporting `-i MS` (10..60000, default 1000), `-d SEC` (default 0), `-o FILE` (default NULL/stdout), `-v` / `-q` (mutually exclusive), `--slow-wait-us N` (default 1000), `--msg-layout net|unix`, and either `1..16` positive PIDs or `-- CMD [ARGS...]`.
+- **Output:** Populates `struct observer_opts` (`cmd_argv` points directly into `argv` after `--`, leaving target flags untouched).
+- **Limits:** Maximum 16 PIDs; PIDs and `-- CMD` cannot be combined; not yet wired into `observer/main.c` (D1.2).
+- **Tests:** `tools/test.sh tests/c/test_cli.c` (no root).
 
 ## syscall-gen (I1.1): ⬜
 
