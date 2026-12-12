@@ -19,3 +19,4 @@ Quick add: `tools/agent-sync.sh note "text"` (goes to the Log at the end).
 ## Log
 - 2026-12-12 11:57 (david): david: tools/test.sh --integration now builds via the user's login shell (sudo's secure_path hid ~/.local/bin/bazel). Plain 'sudo tools/test.sh --integration' works again.
 - 2026-12-12 12:09 (ioan): I1.1 syscall-gen uses the identical pacing loop for all non-spin kinds; ready for D1.1/D2.2/I2.1. I1.1 finish is blocked only by D1.2 locked-red test_events.
+- 2026-12-12 12:10 (david): david: observer CLI (I1.2) is wired in (D1.2). Launch mode: without -o, CMD's stdout goes to stderr to keep stdout pure JSON. target_exit adds a 'signal' key when killed by a signal (exit_code = 128+sig). I updated one line of the CLI parser section in COMPONENTS.md ('not yet wired' → wired).

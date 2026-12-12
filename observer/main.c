@@ -1,163 +1,663 @@
 // SPDX-License-Identifier: GPL-2.0
+/*
+ * observer: per-process kernel cost, one JSON line per interval (contract C1).
+ * Command line: contract C5 (parser in cli.c).
+ */
+#define _GNU_SOURCE /* pipe2 */
 #include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
 #include <limits.h>
+#include <poll.h>
 #include <signal.h>
+#include <stdarg.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/types.h>
+#include <sys/utsname.h>
+#include <sys/wait.h>
 #include <linux/types.h>
 #include <bpf/libbpf.h>
 
+#include "cli.h"
 #include "observer.h"
 #include "observer.skel.h"
 #include "stats.h"
 
-#define SAMPLE_INTERVAL_SEC 1
+/* Exit codes, contract C5. */
+#define EXIT_OK 0
+#define EXIT_USAGE 1
+#define EXIT_BPF 2
+#define EXIT_NO_TARGET 3
+
+#define NSEC_PER_MSEC 1000000LL
+#define LINE_MAX_LEN 4096
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+
+static const char *const USAGE[] = {
+	"Usage: observer [-i MS] [-d SEC] [-o FILE] [-v|-q] [--slow-wait-us N]",
+	"                [--msg-layout net|unix]",
+	"                (PID [PID...] | -- CMD [ARGS...])",
+	"exit codes: 0 ok, 1 usage, 2 BPF load/attach, 3 target not found",
+};
 
 static volatile sig_atomic_t stopping;
+static int verbosity;
 
-static void on_signal(int sign)
+struct target {
+	pid_t pid;
+	struct syscall_stats prev; /* totals at the last sample */
+	bool exited;
+	int exit_code; /* -1 = unknown */
+	int signal;    /* > 0 if killed by a signal */
+};
+
+struct observer {
+	struct observer_bpf *skel;
+	struct ring_buffer *rb;
+	struct target *t;
+	int nt, cap;
+	struct syscall_stats *percpu;
+	int ncpus;
+	FILE *out;
+	pid_t child; /* launch mode: the command we started, else 0 */
+	int err;     /* first fatal error from a callback */
+};
+
+static void on_signal(int sig)
 {
-	(void)sign;
+	(void)sig;
 	stopping = 1;
 }
 
-static int parse_pid(const char *str, pid_t *pid)
+static void info(const char *fmt, ...)
 {
-	char *end;
-	long val;
+	va_list ap;
 
-	errno = 0;
-	val = strtol(str, &end, 10);
-	if (errno || end == str || *end || val <= 0 || val > INT_MAX)
-		return -1;
-
-	*pid = (pid_t)val;
-	return 0;
+	if (verbosity < 0)
+		return;
+	va_start(ap, fmt);
+	vfprintf(stderr, fmt, ap);
+	va_end(ap);
 }
 
-static int read_totals(const struct bpf_map *map, struct syscall_stats *percpu,
-		       int ncpus, struct syscall_stats *total)
+static int libbpf_print(enum libbpf_print_level level, const char *fmt,
+			va_list ap)
 {
-	__u32 zero = 0;
-	int err;
-
-	/* PERCPU_ARRAY: one value per possible CPU, summed here. */
-	err = bpf_map__lookup_elem(map, &zero, sizeof(zero), percpu,
-				   sizeof(*percpu) * ncpus, 0);
-	if (err)
-		return err;
-	stats_sum_percpu(percpu, ncpus, total);
-	return 0;
+	if (verbosity < 0 || (level == LIBBPF_DEBUG && verbosity < 1))
+		return 0;
+	return vfprintf(stderr, fmt, ap);
 }
 
-static long long clock_ms(clockid_t clk)
+static long long now_ns(clockid_t clk)
 {
 	struct timespec ts;
 
 	if (clock_gettime(clk, &ts))
 		return 0;
-	return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+	return (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
-static int print_sample(pid_t pid, long long interval_ms,
-			const struct syscall_stats *s)
-{
-	struct sample_meta m = {
-		.ts_ms = clock_ms(CLOCK_REALTIME),
-		.pid = pid,
-		.interval_ms = interval_ms,
-	};
-	char line[512];
-	int n;
+/* --- targets ------------------------------------------------------------ */
 
-	n = format_sample(line, sizeof(line), &m, s);
+static struct target *find_target(struct observer *obs, pid_t pid)
+{
+	int i;
+
+	for (i = 0; i < obs->nt; i++)
+		if (obs->t[i].pid == pid)
+			return &obs->t[i];
+	return NULL;
+}
+
+static int add_target(struct observer *obs, pid_t pid)
+{
+	struct target *t;
+
+	if (find_target(obs, pid))
+		return 0;
+	if (obs->nt == obs->cap) {
+		int cap = obs->cap ? obs->cap * 2 : 16;
+
+		t = realloc(obs->t, cap * sizeof(*t));
+		if (!t)
+			return -ENOMEM;
+		obs->t = t;
+		obs->cap = cap;
+	}
+	t = &obs->t[obs->nt++];
+	memset(t, 0, sizeof(*t));
+	t->pid = pid;
+	t->exit_code = -1;
+	return 0;
+}
+
+/* Decode a wait status (also the format of task->exit_code). */
+static void set_exited(struct target *t, int status, bool known)
+{
+	t->exited = true;
+	if (!known)
+		return;
+	if (WIFSIGNALED(status)) {
+		t->signal = WTERMSIG(status);
+		t->exit_code = 128 + t->signal;
+	} else {
+		t->signal = 0;
+		t->exit_code = WEXITSTATUS(status);
+	}
+}
+
+static bool all_exited(const struct observer *obs)
+{
+	int i;
+
+	for (i = 0; i < obs->nt; i++)
+		if (!obs->t[i].exited)
+			return false;
+	return true;
+}
+
+static int on_event(void *ctx, void *data, size_t size)
+{
+	const struct observer_event *e = data;
+	struct observer *obs = ctx;
+	struct target *t;
+	int status;
+
+	if (size < sizeof(*e))
+		return 0;
+
+	switch (e->type) {
+	case EV_TARGET_NEW:
+		obs->err = add_target(obs, e->pid);
+		if (verbosity > 0)
+			fprintf(stderr, "following child %u (%.16s) of %u\n",
+				e->pid, e->comm, e->ppid);
+		return obs->err;
+	case EV_TARGET_EXIT:
+		t = find_target(obs, e->pid);
+		if (!t || t->exited)
+			return 0;
+		/* Our own child: waitpid gives the exact status and reaps it. */
+		if (obs->child == (pid_t)e->pid &&
+		    waitpid(obs->child, &status, 0) == obs->child) {
+			obs->child = 0;
+			set_exited(t, status, true);
+		} else {
+			set_exited(t, e->exit_status, true);
+		}
+		return 0;
+	}
+	return 0;
+}
+
+/* Fallback for exits the ring buffer can't report (gone before attach). */
+static void check_gone(struct observer *obs)
+{
+	int i;
+
+	for (i = 0; i < obs->nt; i++) {
+		struct target *t = &obs->t[i];
+
+		if (t->exited)
+			continue;
+		if (t->pid == obs->child) {
+			int status;
+
+			/* kill() succeeds on our zombie child: ask waitpid. */
+			if (waitpid(t->pid, &status, WNOHANG) == t->pid) {
+				obs->child = 0;
+				set_exited(t, status, true);
+			}
+			continue;
+		}
+		if (kill(t->pid, 0) && errno == ESRCH)
+			set_exited(t, 0, false);
+	}
+}
+
+/* --- output ------------------------------------------------------------- */
+
+static int write_line(struct observer *obs, const char *line, int n)
+{
 	if (n < 0)
 		return n;
-	if (fwrite(line, 1, n, stdout) != (size_t)n || fflush(stdout))
+	if (fwrite(line, 1, n, obs->out) != (size_t)n || fflush(obs->out))
 		return -EIO;
+	return 0;
+}
+
+static int read_totals(struct observer *obs, pid_t pid,
+		       struct syscall_stats *total)
+{
+	__u32 key = pid;
+	int err;
+
+	err = bpf_map__lookup_elem(obs->skel->maps.stats, &key, sizeof(key),
+				   obs->percpu,
+				   sizeof(*obs->percpu) * obs->ncpus, 0);
+	if (err == -ENOENT) { /* no syscall yet */
+		memset(total, 0, sizeof(*total));
+		return 0;
+	}
+	if (err)
+		return err;
+	stats_sum_percpu(obs->percpu, obs->ncpus, total);
+	return 0;
+}
+
+/*
+ * One sample per target, then target_exit for the ones that ended (their
+ * last, possibly short, interval is still reported first).
+ */
+static int emit_round(struct observer *obs, long long interval_ms)
+{
+	struct sample_meta m = {
+		.ts_ms = now_ns(CLOCK_REALTIME) / NSEC_PER_MSEC,
+		.interval_ms = interval_ms,
+	};
+	char line[LINE_MAX_LEN];
+	int i, j, err;
+
+	for (i = 0; i < obs->nt; i++) {
+		struct target *t = &obs->t[i];
+		struct syscall_stats cur, delta;
+
+		err = read_totals(obs, t->pid, &cur);
+		if (err)
+			return err;
+		delta = cur;
+		stats_sub(&delta, &t->prev);
+		t->prev = cur;
+		m.pid = t->pid;
+		err = write_line(obs, line,
+				 format_sample(line, sizeof(line), &m, &delta));
+		if (err)
+			return err;
+	}
+
+	for (i = 0, j = 0; i < obs->nt; i++) {
+		struct target *t = &obs->t[i];
+		__u32 key = t->pid;
+
+		if (!t->exited) {
+			obs->t[j++] = *t;
+			continue;
+		}
+		err = write_line(obs, line,
+				 format_target_exit(line, sizeof(line), m.ts_ms,
+						    t->pid, t->exit_code,
+						    t->signal));
+		if (err)
+			return err;
+		bpf_map__delete_elem(obs->skel->maps.stats, &key, sizeof(key),
+				     0);
+		bpf_map__delete_elem(obs->skel->maps.targets, &key, sizeof(key),
+				     0);
+	}
+	obs->nt = j;
+	return 0;
+}
+
+static int emit_start(struct observer *obs, unsigned int interval_ms)
+{
+	char line[LINE_MAX_LEN];
+	struct utsname u;
+	int pids[OBSERVER_MAX_PIDS];
+	int i, n = 0;
+
+	if (uname(&u))
+		snprintf(u.release, sizeof(u.release), "unknown");
+	for (i = 0; i < obs->nt && n < OBSERVER_MAX_PIDS; i++)
+		pids[n++] = obs->t[i].pid;
+	return write_line(
+		obs, line,
+		format_observer_start(line, sizeof(line),
+				      now_ns(CLOCK_REALTIME) / NSEC_PER_MSEC,
+				      pids, n, interval_ms, u.release));
+}
+
+/* --- launch mode ---------------------------------------------------------- */
+
+/* Run as the user who called sudo, not as root. Returns 0 or -errno. */
+static int drop_privileges(void)
+{
+	const char *uid_s = getenv("SUDO_UID");
+	const char *gid_s = getenv("SUDO_GID");
+	const char *user = getenv("SUDO_USER");
+	unsigned long uid, gid;
+	gid_t groups[1];
+	char *end;
+
+	if (getuid() != 0 || !uid_s || !gid_s)
+		return 0;
+	errno = 0;
+	uid = strtoul(uid_s, &end, 10);
+	if (errno || *end || uid > UINT_MAX)
+		return -EINVAL;
+	gid = strtoul(gid_s, &end, 10);
+	if (errno || *end || gid > UINT_MAX)
+		return -EINVAL;
+
+	groups[0] = (gid_t)gid;
+	if (user ? initgroups(user, groups[0]) : setgroups(1, groups))
+		return -errno;
+	if (setgid(gid) || setuid(uid))
+		return -errno;
+	return 0;
+}
+
+/*
+ * Fork CMD stopped before exec: it waits for one byte on *go_fd. If exec
+ * fails, the child writes errno to *err_fd (close-on-exec, so a successful
+ * exec closes it with nothing written).
+ */
+static int launch(char **argv, bool stdout_to_stderr, pid_t *pid, int *go_fd,
+		  int *err_fd)
+{
+	int go[2], ep[2];
+	pid_t p;
+
+	if (pipe2(go, O_CLOEXEC))
+		return -errno;
+	if (pipe2(ep, O_CLOEXEC)) {
+		close(go[0]);
+		close(go[1]);
+		return -errno;
+	}
+
+	p = fork();
+	if (p < 0) {
+		int err = -errno;
+
+		close(go[0]);
+		close(go[1]);
+		close(ep[0]);
+		close(ep[1]);
+		return err;
+	}
+	if (p == 0) {
+		char c;
+		int e;
+
+		close(go[1]);
+		close(ep[0]);
+		if (read(go[0], &c, 1) != 1)
+			_exit(1); /* observer gave up */
+		if (stdout_to_stderr && dup2(STDERR_FILENO, STDOUT_FILENO) < 0)
+			_exit(127);
+		e = -drop_privileges();
+		if (!e) {
+			execvp(argv[0], argv);
+			e = errno;
+		}
+		if (write(ep[1], &e, sizeof(e)) < 0)
+			_exit(127);
+		_exit(127);
+	}
+
+	close(go[0]);
+	close(ep[1]);
+	*pid = p;
+	*go_fd = go[1];
+	*err_fd = ep[0];
+	return 0;
+}
+
+/* Let the child exec. Returns 0, or the child's exec errno as -errno. */
+static int release(int go_fd, int err_fd)
+{
+	ssize_t n;
+	int e = 0;
+
+	n = write(go_fd, "x", 1);
+	close(go_fd);
+	if (n != 1) {
+		close(err_fd);
+		return -EPIPE;
+	}
+	n = read(err_fd, &e, sizeof(e));
+	close(err_fd);
+	return n == sizeof(e) ? -e : 0;
+}
+
+/* --- main ----------------------------------------------------------------- */
+
+static int open_output(const char *path, FILE **out)
+{
+	const char *uid_s = getenv("SUDO_UID");
+	const char *gid_s = getenv("SUDO_GID");
+	FILE *f;
+
+	if (!path) {
+		*out = stdout;
+		return 0;
+	}
+	f = fopen(path, "w");
+	if (!f)
+		return -errno;
+	/* Under sudo, hand the file to the user, not root. */
+	if (getuid() == 0 && uid_s && gid_s &&
+	    fchown(fileno(f), (uid_t)strtoul(uid_s, NULL, 10),
+		   (gid_t)strtoul(gid_s, NULL, 10)))
+		info("warning: cannot chown %s: %s\n", path, strerror(errno));
+	*out = f;
+	return 0;
+}
+
+/* Wait until the deadline, handling events. Returns 0 or -errno. */
+static int wait_until(struct observer *obs, long long deadline)
+{
+	for (;;) {
+		long long now = now_ns(CLOCK_MONOTONIC);
+		int timeout, err;
+
+		if (now >= deadline || stopping || all_exited(obs))
+			return 0;
+		timeout = (int)((deadline - now + NSEC_PER_MSEC - 1) /
+				NSEC_PER_MSEC);
+		err = ring_buffer__poll(obs->rb, timeout);
+		if (obs->err)
+			return obs->err;
+		if (err < 0 && err != -EINTR)
+			return err;
+		check_gone(obs);
+	}
+}
+
+static int run_loop(struct observer *obs, const struct observer_opts *o)
+{
+	long long interval = (long long)o->interval_ms * NSEC_PER_MSEC;
+	long long last, next, now;
+	unsigned long long rounds = 0, max_rounds = 0;
+	int err;
+
+	if (o->duration_s) {
+		max_rounds = (unsigned long long)o->duration_s * 1000 /
+			     o->interval_ms;
+		if (!max_rounds)
+			max_rounds = 1;
+	}
+
+	last = next = now_ns(CLOCK_MONOTONIC);
+	while (!stopping) {
+		next += interval;
+		err = wait_until(obs, next);
+		if (err)
+			return err;
+		if (stopping)
+			break; /* Ctrl-C: don't emit a partial interval */
+
+		now = now_ns(CLOCK_MONOTONIC);
+		err = emit_round(obs, (now - last + NSEC_PER_MSEC / 2) /
+					      NSEC_PER_MSEC);
+		if (err)
+			return err;
+		last = now;
+
+		if (!obs->nt) {
+			info("All targets exited.\n");
+			break;
+		}
+		if (max_rounds && ++rounds >= max_rounds)
+			break;
+	}
 	return 0;
 }
 
 int main(int argc, char **argv)
 {
-	struct syscall_stats prev = {0}, cur, delta;
-	struct syscall_stats *percpu = NULL;
-	long long last_ms, now_ms;
-	struct observer_bpf *skel = NULL;
-	int ret = 1;
-	int ncpus;
-	pid_t pid;
-	int err;
+	struct observer obs = {.out = stdout};
+	struct observer_opts o;
+	struct sigaction sa;
+	int go_fd = -1, err_fd = -1;
+	int ret = EXIT_USAGE;
+	char msg[256];
+	__u8 one = 1;
+	int i, err;
 
-	if (argc != 2 || parse_pid(argv[1], &pid)) {
-		fprintf(stderr, "Usage: %s PID\n", argv[0]);
-		return 1;
+	if (observer_parse_args(argc, argv, &o, msg, sizeof(msg))) {
+		fprintf(stderr, "observer: %s\n", msg);
+		for (i = 0; i < (int)ARRAY_SIZE(USAGE); i++)
+			fprintf(stderr, "%s\n", USAGE[i]);
+		return EXIT_USAGE;
+	}
+	verbosity = o.verbosity;
+	libbpf_set_print(libbpf_print);
+
+	/* Check the targets before loading anything. */
+	for (i = 0; i < o.npids; i++) {
+		if (kill(o.pids[i], 0) && errno == ESRCH) {
+			fprintf(stderr, "observer: no process with pid %d\n",
+				o.pids[i]);
+			return EXIT_NO_TARGET;
+		}
 	}
 
-	ncpus = libbpf_num_possible_cpus();
-	if (ncpus <= 0) {
-		fprintf(stderr, "Cannot determine CPU count: %s\n",
-			strerror(-ncpus));
-		return 1;
-	}
-
-	percpu = calloc(ncpus, sizeof(*percpu));
-	if (!percpu) {
-		perror("calloc");
-		goto out;
-	}
-
-	skel = observer_bpf__open();
-	if (!skel) {
-		fprintf(stderr, "Failed to open BPF object\n");
-		goto out;
-	}
-	skel->rodata->target_tgid = pid;
-
-	err = observer_bpf__load(skel);
-	if (!err)
-		err = observer_bpf__attach(skel);
+	err = open_output(o.out_path, &obs.out);
 	if (err) {
-		fprintf(stderr, "Failed to load/attach BPF programs: %s\n",
+		fprintf(stderr, "observer: cannot open %s: %s\n", o.out_path,
+			strerror(-err));
+		return EXIT_USAGE;
+	}
+
+	obs.ncpus = libbpf_num_possible_cpus();
+	if (obs.ncpus <= 0) {
+		fprintf(stderr, "observer: cannot count CPUs: %s\n",
+			strerror(-obs.ncpus));
+		goto out;
+	}
+	obs.percpu = calloc(obs.ncpus, sizeof(*obs.percpu));
+	if (!obs.percpu) {
+		perror("observer: calloc");
+		goto out;
+	}
+
+	if (o.cmd_argv) {
+		pid_t pid;
+
+		/* Keep the JSON stream clean: CMD's stdout goes to stderr. */
+		err = launch(o.cmd_argv, !o.out_path, &pid, &go_fd, &err_fd);
+		if (err) {
+			fprintf(stderr, "observer: cannot start %s: %s\n",
+				o.cmd_argv[0], strerror(-err));
+			goto out;
+		}
+		obs.child = pid;
+		err = add_target(&obs, pid);
+	} else {
+		for (i = 0, err = 0; i < o.npids && !err; i++)
+			err = add_target(&obs, o.pids[i]);
+	}
+	if (err) {
+		fprintf(stderr, "observer: %s\n", strerror(-err));
+		goto out;
+	}
+
+	ret = EXIT_BPF;
+	obs.skel = observer_bpf__open_and_load();
+	if (!obs.skel) {
+		fprintf(stderr, "observer: cannot load BPF programs: %s\n",
+			strerror(errno));
+		goto out;
+	}
+	for (i = 0; i < obs.nt; i++) {
+		__u32 key = obs.t[i].pid;
+
+		err = bpf_map__update_elem(obs.skel->maps.targets, &key,
+					   sizeof(key), &one, sizeof(one), 0);
+		if (err) {
+			fprintf(stderr, "observer: cannot add target: %s\n",
+				strerror(-err));
+			goto out;
+		}
+	}
+	err = observer_bpf__attach(obs.skel);
+	if (err) {
+		fprintf(stderr, "observer: cannot attach BPF programs: %s\n",
 			strerror(-err));
 		goto out;
 	}
+	obs.rb = ring_buffer__new(bpf_map__fd(obs.skel->maps.events), on_event,
+				  &obs, NULL);
+	if (!obs.rb) {
+		fprintf(stderr, "observer: cannot open ring buffer: %s\n",
+			strerror(errno));
+		goto out;
+	}
 
-	signal(SIGINT, on_signal);
-	signal(SIGTERM, on_signal);
-	fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
-	last_ms = clock_ms(CLOCK_MONOTONIC);
+	ret = EXIT_USAGE;
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = on_signal; /* no SA_RESTART: wake up the poll */
+	sigaction(SIGINT, &sa, NULL);
+	sigaction(SIGTERM, &sa, NULL);
+	signal(SIGPIPE, SIG_IGN);
 
-	while (!stopping) {
-		sleep(SAMPLE_INTERVAL_SEC);
-		if (stopping)
-			break; /* don't emit a partial interval */
-
-		err = read_totals(skel->maps.stats, percpu, ncpus, &cur);
+	if (go_fd >= 0) {
+		err = release(go_fd, err_fd);
+		go_fd = err_fd = -1;
 		if (err) {
-			fprintf(stderr, "Failed to read stats: %s\n",
-				strerror(-err));
-			goto out;
-		}
-		now_ms = clock_ms(CLOCK_MONOTONIC);
-		delta = cur;
-		stats_sub(&delta, &prev);
-		prev = cur;
-		err = print_sample(pid, now_ms - last_ms, &delta);
-		last_ms = now_ms;
-		if (err) {
-			fprintf(stderr, "Failed to write sample: %s\n",
-				strerror(-err));
+			fprintf(stderr, "observer: cannot run %s: %s\n",
+				o.cmd_argv[0], strerror(-err));
+			waitpid(obs.child, NULL, 0);
+			obs.child = 0;
+			ret = EXIT_NO_TARGET;
 			goto out;
 		}
 	}
-	ret = 0;
+
+	err = emit_start(&obs, o.interval_ms);
+	if (!err) {
+		if (o.cmd_argv)
+			info("Running %s (pid %d); Ctrl-C to stop.\n",
+			     o.cmd_argv[0], obs.child);
+		else
+			info("Watching %d process(es); Ctrl-C to stop.\n",
+			     obs.nt);
+		err = run_loop(&obs, &o);
+	}
+	if (err) {
+		fprintf(stderr, "observer: %s\n", strerror(-err));
+		goto out;
+	}
+	ret = EXIT_OK;
 
 out:
-	observer_bpf__destroy(skel);
-	free(percpu);
+	if (go_fd >= 0) {
+		close(go_fd); /* never released: child sees EOF and exits */
+		waitpid(obs.child, NULL, 0);
+	}
+	if (err_fd >= 0)
+		close(err_fd);
+	ring_buffer__free(obs.rb);
+	observer_bpf__destroy(obs.skel);
+	if (obs.out && obs.out != stdout)
+		fclose(obs.out);
+	free(obs.percpu);
+	free(obs.t);
 	return ret;
 }

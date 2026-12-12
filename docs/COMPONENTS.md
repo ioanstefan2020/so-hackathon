@@ -14,28 +14,53 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 
 ---
 
-## observer (D1.1, D1.2, D2.x): 🚧 (D1.1 core done; CLI/multi-PID in D1.2)
-- **What:** eBPF tool that attaches to one process (all its threads) and prints one JSON line per second: how many syscalls it made, how many failed, and how long they took (5-bucket histogram).
-- **Run:** `bazel build //observer && sudo bazel-bin/observer/observer <PID>`, then Ctrl-C (SIGINT/SIGTERM) to stop, exit code 0. Diagnostics go to stderr, JSON lines to stdout. (Full CLI in docs/CONTRACTS.md C5 once D1.2 lands.)
-- **Input:** a target pid (tgid). Threads are included; child processes are not.
-- **Output:** contract C1, `event:"sample"` with the required fields only, for now:
+## observer (D1.1, D1.2, D2.x): 🚧 (stage 1 done: core + runtime; stage 2 metrics in D2.x)
+- **What:** eBPF tool that watches one or more processes (all their threads, and any processes they fork) and prints one JSON line per target per interval: how many syscalls each made, how many failed, and how long they took (5-bucket histogram).
+- **Run:**
+  ```
+  bazel build //observer
+  sudo bazel-bin/observer/observer [-i MS] [-d SEC] [-o FILE] [-v|-q] PID [PID...]
+  sudo bazel-bin/observer/observer [-i MS] [-d SEC] [-o FILE] [-v|-q] -- CMD [ARGS...]
+  ```
+  | option | meaning |
+  |---|---|
+  | `-i MS` | interval, 10..60000 ms, default 1000. Absolute deadlines, so there's no drift; real lengths are in `interval_ms` |
+  | `-d SEC` | stop after SEC seconds' worth of intervals (default: until every target exits) |
+  | `-o FILE` | write JSON lines to FILE (owned by the sudo user), and nothing to stdout |
+  | `-v` / `-q` | more (libbpf debug, followed children) / no diagnostics on stderr |
+  | `PID...` | up to 16 running processes; one that doesn't exist → exit 3 before loading anything |
+  | `-- CMD` | start CMD paused, attach, then let it exec, so even its first syscall is counted. Under sudo, CMD runs as the calling user (`SUDO_UID`/`SUDO_GID`), not as root. Without `-o`, CMD's stdout goes to stderr so stdout stays pure JSON. If CMD can't be executed → exit 3 |
+  | `--slow-wait-us`, `--msg-layout` | parsed, used from stage 2 (D2.3, D2.5) |
+
+  Exit codes: 0 ok (targets exited, `-d` reached, or Ctrl-C/SIGTERM), 1 usage or output error, 2 BPF load/attach failure, 3 target not found.
+- **Input:** pids (tgids), or a command.
+- **Output:** contract C1. The first line is `observer_start`. After that, each interval gives one `sample` per live target, in target order, all with the same `ts_ms`. When a target ends, its last (possibly short) interval is still reported, then a `target_exit` line, and it never appears again. When the last target ends, the observer ends that interval early, prints the final lines and exits 0. Real output (`-i 300 -- sh -c 'dd … count=300000; exit 4'`):
   ```json
-  {"v":1,"timestamp":1765300001,"ts_ms":1765300001234,"event":"sample","pid":4242,"interval_ms":1000,"syscall_count":5021,"syscall_errors":3,"unmatched_exits":1,"start_failures":2,"syscall_duration_histogram":[4980,35,6,0,0]}
+  {"v":1,"timestamp":1797070160,"ts_ms":1797070160938,"event":"observer_start","pid":94227,"targets":[94227],"interval_ms":300,"kernel":"7.0.0-48-generic"}
+  {"v":1,"timestamp":1797070161,"ts_ms":1797070161074,"event":"sample","pid":94227,"interval_ms":136,"syscall_count":307,"syscall_errors":21,"unmatched_exits":1,"start_failures":0,"syscall_duration_histogram":[297,7,2,0,1]}
+  {"v":1,"timestamp":1797070161,"ts_ms":1797070161074,"event":"sample","pid":94228,"interval_ms":136,"syscall_count":600207,"syscall_errors":10,"unmatched_exits":3,"start_failures":0,"syscall_duration_histogram":[600188,13,4,0,2]}
+  {"v":1,"timestamp":1797070161,"ts_ms":1797070161074,"event":"target_exit","pid":94227,"exit_code":4}
+  {"v":1,"timestamp":1797070161,"ts_ms":1797070161074,"event":"target_exit","pid":94228,"exit_code":0}
   ```
   - `syscall_count` is always the sum of the histogram. `syscall_errors` counts only completed syscalls that returned < 0.
-  - `interval_ms` is the measured length of the interval (monotonic clock), not the nominal 1000.
   - Histogram buckets: <10 µs, <100 µs, <1 ms, <10 ms, ≥10 ms.
-- **How it counts:** `raw_syscalls/sys_enter` stores the entry time per thread in a hash map. `sys_exit` looks it up, buckets the duration and deletes the entry. `sched_process_exit` deletes the entry of a thread that dies inside a syscall (exit() never returns). Counters live in a per-CPU array that user space sums each second and diffs against the previous total (a field that goes backwards clamps to 0).
-- **Pure logic (reusable, no libbpf):** `//observer:stats`. `observer/buckets.h` holds `duration_bucket(ns)`, shared with the BPF code. `observer/stats.h` holds `stats_add`, `stats_sub`, `stats_sum_percpu`, `stats_syscall_count`, and `format_sample(buf, len, meta, stats)`, which returns the length or `-ENOSPC` and never cuts a line silently.
-- **Limits:** one pid; no `observer_start` / `target_exit` lines yet (D1.2). It does not notice when the target exits (D1.2). The first sample can show `unmatched_exits: 1`: a syscall that was already running when we attached (for example a sleep) exits without a recorded entry. That's expected. The entry map holds 16384 threads; past that, `start_failures` counts what was lost.
-- **Tests:** `tools/test.sh tests/c/test_stats.c` (no root); `sudo tools/test.sh --integration tests/integration/test_syscall_counts.py` (needs syscall-gen from I1.1).
+  - `target_exit`: `exit_code` is the exit status. If the target was killed by a signal, `exit_code` is 128 + signal and an extra `signal` key is added. The key is absent when the code is unknown (a pid that vanished without an exit event).
+  - Followed children (forked by a target) get their own `sample` and `target_exit` lines under their own pid. They aren't listed in `observer_start.targets`.
+- **How it counts:** BPF maps: `targets` (tgid → 1, filled by user space and by `sched_process_fork`), `syscall_start` (per-thread entry time), `stats` (per-CPU hash keyed by tgid) and a ring buffer `events` (target new / target exit). `raw_syscalls/sys_enter` stores the entry time. `sys_exit` buckets the duration and deletes the entry. `tp_btf/sched_process_exit` deletes a thread's pending entry; when the process's last thread exits (`signal->live == 0`), it sends a target-exit event. User space polls the ring buffer until each deadline (`ring_buffer__poll`). As a fallback for pids that vanish without an event, it checks `kill(pid, 0)`, or `waitpid` for the launched child. No `/proc`.
+- **Pure logic (reusable, no libbpf):** `//observer:stats`. `buckets.h` has `duration_bucket(ns)`, shared with BPF. `stats.h` has `stats_add/sub/sum_percpu`, `stats_syscall_count`, `format_sample`, `format_observer_start` and `format_target_exit`; they return the length or `-ENOSPC` and never cut a line silently.
+- **Limits:**
+  - `unmatched_exits` is usually not 0 in a target's first sample. A syscall already running at attach ends without a recorded start. A new child's first exit is its return from `fork`, which the parent entered. Steady-state samples show 0.
+  - At most 1024 watched processes at once, and 16384 threads in a syscall at once (beyond that, `start_failures` counts the losses).
+  - With `-d`, a launched CMD keeps running after the observer exits.
+  - No `thread_start`/`thread_exit` lines yet.
+- **Tests:** `tools/test.sh tests/c/test_stats.c tests/c/test_events.c` (no root); `sudo tools/test.sh --integration tests/integration/test_syscall_counts.py tests/integration/test_observer_runtime.py` (the syscall-gen parts skip until I1.1 lands).
 
 ## observer CLI parser (I1.2): ✅
 - **What:** Pure C command-line argument parser (`//observer:cli`, `observer/cli.h`, `observer/cli.c`) implementing contract C5 with no libbpf dependency or global state.
 - **API:** `int observer_parse_args(int argc, char **argv, struct observer_opts *o, char *err, size_t errlen);` — returns `0` on success, `-1` on error with a NUL-terminated diagnostic in `err`.
 - **Input:** `argc`/`argv` supporting `-i MS` (10..60000, default 1000), `-d SEC` (default 0), `-o FILE` (default NULL/stdout), `-v` / `-q` (mutually exclusive), `--slow-wait-us N` (default 1000), `--msg-layout net|unix`, and either `1..16` positive PIDs or `-- CMD [ARGS...]`.
 - **Output:** Populates `struct observer_opts` (`cmd_argv` points directly into `argv` after `--`, leaving target flags untouched).
-- **Limits:** Maximum 16 PIDs; PIDs and `-- CMD` cannot be combined; not yet wired into `observer/main.c` (D1.2).
+- **Limits:** Maximum 16 PIDs; PIDs and `-- CMD` cannot be combined. Used by `observer/main.c` since D1.2.
 - **Tests:** `tools/test.sh tests/c/test_cli.c` (no root).
 
 ## syscall-gen (I1.1): ✅

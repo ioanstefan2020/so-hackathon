@@ -1,12 +1,20 @@
-// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+// SPDX-License-Identifier: (GPL-2.0 OR BSD-3-Clause)
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
+#include <bpf/bpf_tracing.h>
+#include <bpf/bpf_core_read.h>
 #include "observer.h"
 #include "buckets.h"
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
-const volatile __u32 target_tgid;
+/* Processes we watch: tgid -> 1. Filled by user space and by fork. */
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, OBSERVER_MAX_TARGETS);
+	__type(key, __u32);
+	__type(value, __u8);
+} targets SEC(".maps");
 
 /* Syscall entry time per thread */
 struct {
@@ -16,23 +24,56 @@ struct {
 	__type(value, __u64); /* entry time, ns */
 } syscall_start SEC(".maps");
 
+/* Counters per target, per CPU; user space sums the CPUs. */
 struct {
-	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, 1);
-	__type(key, __u32);
+	__uint(type, BPF_MAP_TYPE_PERCPU_HASH);
+	__uint(max_entries, OBSERVER_MAX_TARGETS);
+	__type(key, __u32); /* tgid */
 	__type(value, struct syscall_stats);
 } stats SEC(".maps");
 
-static __always_inline bool is_target(__u64 pid_tgid)
+/* Target new / target exit events. */
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 256 * 1024);
+} events SEC(".maps");
+
+/* Events lost because the ring buffer was full. */
+__u64 events_dropped;
+
+static __always_inline bool is_target(__u32 tgid)
 {
-	return (pid_tgid >> 32) == target_tgid;
+	return bpf_map_lookup_elem(&targets, &tgid) != NULL;
 }
 
-static __always_inline struct syscall_stats *this_cpu_stats(void)
+static __always_inline struct syscall_stats *tgid_stats(__u32 tgid)
 {
-	__u32 zero = 0;
+	struct syscall_stats zero = {};
+	struct syscall_stats *s;
 
-	return bpf_map_lookup_elem(&stats, &zero);
+	s = bpf_map_lookup_elem(&stats, &tgid);
+	if (s)
+		return s;
+	bpf_map_update_elem(&stats, &tgid, &zero, BPF_NOEXIST);
+	return bpf_map_lookup_elem(&stats, &tgid);
+}
+
+static __always_inline void emit(__u32 type, __u32 pid, __u32 ppid,
+				 __s32 exit_status, const char *comm)
+{
+	struct observer_event *e;
+
+	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+	if (!e) {
+		__sync_fetch_and_add(&events_dropped, 1);
+		return;
+	}
+	e->type = type;
+	e->pid = pid;
+	e->ppid = ppid;
+	e->exit_status = exit_status;
+	bpf_probe_read_kernel_str(e->comm, sizeof(e->comm), comm);
+	bpf_ringbuf_submit(e, 0);
 }
 
 SEC("tracepoint/raw_syscalls/sys_enter")
@@ -42,12 +83,12 @@ int on_sys_enter(void *ctx)
 	struct syscall_stats *s;
 	__u64 ts;
 
-	if (!is_target(id))
+	if (!is_target(id >> 32))
 		return 0;
 
 	ts = bpf_ktime_get_ns();
 	if (bpf_map_update_elem(&syscall_start, &id, &ts, BPF_ANY)) {
-		s = this_cpu_stats();
+		s = tgid_stats(id >> 32);
 		if (s)
 			s->start_failures++;
 	}
@@ -63,11 +104,11 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 	__u64 now, dur;
 	__u32 b;
 
-	if (!is_target(id))
+	if (!is_target(id >> 32))
 		return 0;
 
 	now = bpf_ktime_get_ns();
-	s = this_cpu_stats();
+	s = tgid_stats(id >> 32);
 	if (!s)
 		return 0;
 
@@ -88,15 +129,40 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 	return 0;
 }
 
-SEC("tracepoint/sched/sched_process_exit")
-int on_thread_exit(void *ctx)
+/* Follow the process tree: a new process forked by a target is a target. */
+SEC("tp_btf/sched_process_fork")
+int BPF_PROG(on_fork, struct task_struct *parent, struct task_struct *child)
 {
-	__u64 id = bpf_get_current_pid_tgid();
+	__u32 ptgid = parent->tgid;
+	__u32 ctgid = child->tgid;
+	__u8 one = 1;
 
-	/* Runs in the exiting thread; drop its pending entry (exit() never
-	 * returns, so its sys_exit never fires).
-	 */
-	if (is_target(id))
-		bpf_map_delete_elem(&syscall_start, &id);
+	if (child->pid != ctgid) /* a new thread, not a new process */
+		return 0;
+	if (!is_target(ptgid))
+		return 0;
+	if (bpf_map_update_elem(&targets, &ctgid, &one, BPF_NOEXIST))
+		return 0; /* full, or already known */
+	emit(EV_TARGET_NEW, ctgid, ptgid, 0, child->comm);
+	return 0;
+}
+
+SEC("tp_btf/sched_process_exit")
+int BPF_PROG(on_exit, struct task_struct *p)
+{
+	__u32 tgid = p->tgid;
+	__u64 id = ((__u64)tgid << 32) | (__u32)p->pid;
+
+	if (!is_target(tgid))
+		return 0;
+
+	/* exit() never returns, so its sys_exit never fires. */
+	bpf_map_delete_elem(&syscall_start, &id);
+
+	/* signal->live counts live threads; 0 means the process is gone. */
+	if (BPF_CORE_READ(p, signal, live.counter) != 0)
+		return 0;
+	bpf_map_delete_elem(&targets, &tgid);
+	emit(EV_TARGET_EXIT, tgid, 0, p->exit_code, p->comm);
 	return 0;
 }

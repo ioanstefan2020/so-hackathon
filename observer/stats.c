@@ -106,3 +106,79 @@ int format_sample(char *buf, size_t len, const struct sample_meta *m,
 		return -ENOSPC;
 	return (int)off;
 }
+
+/* Common head of every C1 line: {"v":1,...,"event":"<event>","pid":N */
+static int append_head(char *buf, size_t len, size_t *off, long long ts_ms,
+		       const char *event, int pid)
+{
+	return append(buf, len, off,
+		      "{\"v\":1,\"timestamp\":%lld,\"ts_ms\":%lld,",
+		      ts_ms / 1000, ts_ms) ||
+	       append(buf, len, off, "\"event\":\"%s\",\"pid\":%d", event, pid);
+}
+
+/* Append s as a JSON string (with quotes), escaping as needed. */
+static int append_json_str(char *buf, size_t len, size_t *off, const char *s)
+{
+	const unsigned char *c;
+
+	if (append(buf, len, off, "\""))
+		return -ENOSPC;
+	for (c = (const unsigned char *)s; *c; c++) {
+		int err;
+
+		if (*c == '"' || *c == '\\')
+			err = append(buf, len, off, "\\%c", *c);
+		else if (*c < 0x20)
+			err = append(buf, len, off, "\\u%04x", *c);
+		else
+			err = append(buf, len, off, "%c", *c);
+		if (err)
+			return -ENOSPC;
+	}
+	return append(buf, len, off, "\"");
+}
+
+int format_observer_start(char *buf, size_t len, long long ts_ms,
+			  const int *pids, int npids, unsigned int interval_ms,
+			  const char *kernel)
+{
+	size_t off = 0;
+	int i;
+
+	if (npids < 1)
+		return -EINVAL;
+	if (!buf || len == 0)
+		return -ENOSPC;
+	if (append_head(buf, len, &off, ts_ms, "observer_start", pids[0]) ||
+	    append(buf, len, &off, ",\"targets\":["))
+		return -ENOSPC;
+	for (i = 0; i < npids; i++)
+		if (append(buf, len, &off, "%s%d", i ? "," : "", pids[i]))
+			return -ENOSPC;
+	if (append(buf, len, &off,
+		   "],\"interval_ms\":%u,\"kernel\":", interval_ms) ||
+	    append_json_str(buf, len, &off, kernel) ||
+	    append(buf, len, &off, "}\n"))
+		return -ENOSPC;
+	return (int)off;
+}
+
+int format_target_exit(char *buf, size_t len, long long ts_ms, int pid,
+		       int exit_code, int signal)
+{
+	size_t off = 0;
+
+	if (!buf || len == 0)
+		return -ENOSPC;
+	if (append_head(buf, len, &off, ts_ms, "target_exit", pid))
+		return -ENOSPC;
+	if (exit_code >= 0 &&
+	    append(buf, len, &off, ",\"exit_code\":%d", exit_code))
+		return -ENOSPC;
+	if (signal > 0 && append(buf, len, &off, ",\"signal\":%d", signal))
+		return -ENOSPC;
+	if (append(buf, len, &off, "}\n"))
+		return -ENOSPC;
+	return (int)off;
+}
