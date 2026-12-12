@@ -52,8 +52,10 @@ struct target {
 	pid_t pid;
 	struct syscall_stats prev; /* totals at the last sample */
 	bool exited;
-	int exit_code; /* -1 = unknown */
-	int signal;    /* > 0 if killed by a signal */
+	int exit_code;		   /* -1 = unknown */
+	int signal;		   /* > 0 if killed by a signal */
+	struct sc_counts *sc_cur;  /* [SC_MAX_NR] per-syscall totals, now */
+	struct sc_counts *sc_prev; /* [SC_MAX_NR] at the last sample */
 };
 
 struct observer {
@@ -62,6 +64,7 @@ struct observer {
 	struct target *t;
 	int nt, cap;
 	struct syscall_stats *percpu;
+	struct syscall_nr_stats *nr_percpu;
 	int ncpus;
 	FILE *out;
 	pid_t child; /* launch mode: the command we started, else 0 */
@@ -129,11 +132,26 @@ static int add_target(struct observer *obs, pid_t pid)
 		obs->t = t;
 		obs->cap = cap;
 	}
-	t = &obs->t[obs->nt++];
+	t = &obs->t[obs->nt];
 	memset(t, 0, sizeof(*t));
+	t->sc_cur = calloc(SC_MAX_NR, sizeof(*t->sc_cur));
+	t->sc_prev = calloc(SC_MAX_NR, sizeof(*t->sc_prev));
+	if (!t->sc_cur || !t->sc_prev) {
+		free(t->sc_cur);
+		free(t->sc_prev);
+		return -ENOMEM;
+	}
 	t->pid = pid;
 	t->exit_code = -1;
+	obs->nt++;
 	return 0;
+}
+
+static void free_target(struct target *t)
+{
+	free(t->sc_cur);
+	free(t->sc_prev);
+	t->sc_cur = t->sc_prev = NULL;
 }
 
 /* Decode a wait status (also the format of task->exit_code). */
@@ -251,6 +269,59 @@ static int read_totals(struct observer *obs, pid_t pid,
 }
 
 /*
+ * Read the whole syscall_nrs map into each target's sc_cur. Keys of
+ * processes we no longer watch are deleted. epoch is the interval that just
+ * ended.
+ */
+static int read_syscall_nrs(struct observer *obs, __u64 epoch)
+{
+	const struct bpf_map *map = obs->skel->maps.syscall_nrs;
+	struct syscall_nr_key key, next, *stale = NULL;
+	size_t vsize = sizeof(*obs->nr_percpu) * obs->ncpus;
+	int nstale = 0, cap = 0;
+	bool first = true;
+	int i, err;
+
+	for (i = 0; i < obs->nt; i++)
+		memset(obs->t[i].sc_cur, 0,
+		       SC_MAX_NR * sizeof(*obs->t[i].sc_cur));
+
+	while (!(err = bpf_map__get_next_key(map, first ? NULL : &key, &next,
+					     sizeof(next)))) {
+		struct target *t = find_target(obs, next.tgid);
+
+		first = false;
+		key = next;
+		if (!t) {
+			if (nstale == cap) {
+				struct syscall_nr_key *s;
+
+				cap = cap ? cap * 2 : 64;
+				s = realloc(stale, cap * sizeof(*s));
+				if (!s) {
+					free(stale);
+					return -ENOMEM;
+				}
+				stale = s;
+			}
+			stale[nstale++] = key;
+			continue;
+		}
+		if (key.nr >= SC_MAX_NR)
+			continue;
+		if (bpf_map__lookup_elem(map, &key, sizeof(key), obs->nr_percpu,
+					 vsize, 0))
+			continue; /* deleted meanwhile */
+		sc_sum_percpu(obs->nr_percpu, obs->ncpus, epoch,
+			      &t->sc_cur[key.nr]);
+	}
+	for (i = 0; i < nstale; i++)
+		bpf_map__delete_elem(map, &stale[i], sizeof(stale[i]), 0);
+	free(stale);
+	return err == -ENOENT ? 0 : err;
+}
+
+/*
  * One sample per target, then target_exit for the ones that ended (their
  * last, possibly short, interval is still reported first).
  */
@@ -260,12 +331,22 @@ static int emit_round(struct observer *obs, long long interval_ms)
 		.ts_ms = now_ns(CLOCK_REALTIME) / NSEC_PER_MSEC,
 		.interval_ms = interval_ms,
 	};
+	struct sc_top_entry top[SC_MAX_NR];
 	char line[LINE_MAX_LEN];
-	int i, j, err;
+	__u64 epoch;
+	int i, j, err, ntop;
+
+	/* New interval starts now; read the max_ns of the one that ended. */
+	epoch = obs->skel->bss->epoch;
+	obs->skel->bss->epoch = epoch + 1;
+	err = read_syscall_nrs(obs, epoch);
+	if (err)
+		return err;
 
 	for (i = 0; i < obs->nt; i++) {
 		struct target *t = &obs->t[i];
 		struct syscall_stats cur, delta;
+		struct sc_counts *swap;
 
 		err = read_totals(obs, t->pid, &cur);
 		if (err)
@@ -274,8 +355,16 @@ static int emit_round(struct observer *obs, long long interval_ms)
 		stats_sub(&delta, &t->prev);
 		t->prev = cur;
 		m.pid = t->pid;
+
+		ntop = sc_interval(t->sc_cur, t->sc_prev, top, SC_MAX_NR);
+		ntop = sc_top(top, ntop, SC_TOP_N);
+		swap = t->sc_prev;
+		t->sc_prev = t->sc_cur;
+		t->sc_cur = swap;
+
 		err = write_line(obs, line,
-				 format_sample(line, sizeof(line), &m, &delta));
+				 format_sample_top(line, sizeof(line), &m,
+						   &delta, top, ntop));
 		if (err)
 			return err;
 	}
@@ -298,6 +387,7 @@ static int emit_round(struct observer *obs, long long interval_ms)
 				     0);
 		bpf_map__delete_elem(obs->skel->maps.targets, &key, sizeof(key),
 				     0);
+		free_target(t);
 	}
 	obs->nt = j;
 	return 0;
@@ -552,7 +642,8 @@ int main(int argc, char **argv)
 		goto out;
 	}
 	obs.percpu = calloc(obs.ncpus, sizeof(*obs.percpu));
-	if (!obs.percpu) {
+	obs.nr_percpu = calloc(obs.ncpus, sizeof(*obs.nr_percpu));
+	if (!obs.percpu || !obs.nr_percpu) {
 		perror("observer: calloc");
 		goto out;
 	}
@@ -658,6 +749,9 @@ out:
 	if (obs.out && obs.out != stdout)
 		fclose(obs.out);
 	free(obs.percpu);
+	free(obs.nr_percpu);
+	for (i = 0; i < obs.nt; i++)
+		free_target(&obs.t[i]);
 	free(obs.t);
 	return ret;
 }

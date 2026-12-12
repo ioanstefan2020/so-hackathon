@@ -6,6 +6,7 @@ The card's checks use syscall-gen (I1.1) and skip until it exists. Each one has
 a twin driven by a tiny Python program (launch mode, so nothing is missed).
 """
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -96,8 +97,9 @@ class SyscallTopTest(unittest.TestCase):
     def test_gen_fail_close_errors(self):
         samples = self.gen("--kind", "fail", "--rate", 500, "--duration", 2)
         t = totals(samples, "close")
-        self.assertGreater(t["count"], 900, samples)
-        self.assertLessEqual(t["count"] - t["errors"], 20, t)
+        # 1000 close(-1) errors, plus a few real closes at startup
+        self.assertLessEqual(abs(t["errors"] - 1000), 50, t)
+        self.assertGreaterEqual(t["errors"], 0.9 * t["count"], t)
 
     # --- same checks, no syscall-gen needed ------------------------------------
 
@@ -108,7 +110,10 @@ class SyscallTopTest(unittest.TestCase):
         self.assertGreaterEqual(totals(samples, "getpid")["count"], 30000)
 
     def test_fsync_present_with_time(self):
-        with tempfile.TemporaryDirectory() as d:
+        # On disk, not /tmp (often tmpfs, where fsync is free and wouldn't
+        # make the top 8 by time).
+        with tempfile.TemporaryDirectory(dir=ROOT) as d:
+            os.chmod(d, 0o777)  # the command runs as the sudo user, not root
             f = Path(d) / "f"
             code = (f"import os\nfd = os.open({str(f)!r}, os.O_WRONLY | os.O_CREAT)\n"
                     "for _ in range(40):\n    os.write(fd, b'x' * 512)\n    os.fsync(fd)\n")
@@ -122,8 +127,9 @@ class SyscallTopTest(unittest.TestCase):
         code = "import os\nfor _ in range(5000):\n    try: os.close(-1)\n    except OSError: pass\n"
         samples = observe("-i", 200, *py(code))
         t = totals(samples, "close")
-        self.assertGreaterEqual(t["errors"], 5000, t)
-        self.assertLessEqual(t["count"] - t["errors"], 50, t)
+        # 5000 close(-1) errors, plus the interpreter's own real closes
+        self.assertEqual(t["errors"], 5000, t)
+        self.assertGreaterEqual(t["errors"], 0.9 * t["count"], t)
 
     def test_busy_reader_writer(self):
         samples = observe("-i", 200, "--", "dd", "if=/dev/zero", "of=/dev/null", "bs=1",

@@ -32,6 +32,14 @@ struct {
 	__type(value, struct syscall_stats);
 } stats SEC(".maps");
 
+/* Per (tgid, syscall nr): count, errors, time. For syscalls_top. */
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_HASH);
+	__uint(max_entries, 16384);
+	__type(key, struct syscall_nr_key);
+	__type(value, struct syscall_nr_stats);
+} syscall_nrs SEC(".maps");
+
 /* Target new / target exit events. */
 struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
@@ -40,6 +48,10 @@ struct {
 
 /* Events lost because the ring buffer was full. */
 __u64 events_dropped;
+/* syscall_nrs updates lost because the map was full. */
+__u64 syscall_nrs_dropped;
+/* Interval number; user space bumps it before each read (for max_ns). */
+__u64 epoch;
 
 static __always_inline bool is_target(__u32 tgid)
 {
@@ -56,6 +68,36 @@ static __always_inline struct syscall_stats *tgid_stats(__u32 tgid)
 		return s;
 	bpf_map_update_elem(&stats, &tgid, &zero, BPF_NOEXIST);
 	return bpf_map_lookup_elem(&stats, &tgid);
+}
+
+static __always_inline void count_nr(__u64 id, long nr, long ret, __u64 dur)
+{
+	struct syscall_nr_key key = {.tgid = id >> 32, .nr = (__u32)nr};
+	struct syscall_nr_stats zero = {};
+	struct syscall_nr_stats *v;
+	__u64 cur_epoch = epoch;
+
+	if (nr < 0)
+		return;
+	v = bpf_map_lookup_elem(&syscall_nrs, &key);
+	if (!v) {
+		bpf_map_update_elem(&syscall_nrs, &key, &zero, BPF_NOEXIST);
+		v = bpf_map_lookup_elem(&syscall_nrs, &key);
+		if (!v) {
+			__sync_fetch_and_add(&syscall_nrs_dropped, 1);
+			return;
+		}
+	}
+	v->count++;
+	if (ret < 0)
+		v->errors++;
+	v->total_ns += dur;
+	if (v->max_epoch != cur_epoch) {
+		v->max_epoch = cur_epoch;
+		v->max_ns = dur;
+	} else if (dur > v->max_ns) {
+		v->max_ns = dur;
+	}
 }
 
 static __always_inline void emit(__u32 type, __u32 pid, __u32 ppid,
@@ -126,6 +168,7 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 		s->duration_hist[b]++;
 	if (ctx->ret < 0)
 		s->errors++;
+	count_nr(id, ctx->id, ctx->ret, dur);
 	return 0;
 }
 

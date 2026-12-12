@@ -22,6 +22,21 @@ struct syscall_stats {
 	__u64 start_failures;
 };
 
+/* Per-syscall counters: key of the syscall_nr_stats map. */
+struct syscall_nr_key {
+	__u32 tgid;
+	__u32 nr;
+};
+
+struct syscall_nr_stats {
+	__u64 count;
+	__u64 errors;
+	__u64 total_ns;
+	/* Longest call in interval max_epoch (user space bumps the epoch). */
+	__u64 max_ns;
+	__u64 max_epoch;
+};
+
 enum observer_event_type {
 	/* A target forked a new process, which is now a target too. */
 	EV_TARGET_NEW = 1,

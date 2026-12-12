@@ -74,6 +74,38 @@ static int append(char *buf, size_t len, size_t *off, const char *fmt, ...)
 int format_sample(char *buf, size_t len, const struct sample_meta *m,
 		  const struct syscall_stats *s)
 {
+	return format_sample_top(buf, len, m, s, NULL, -1);
+}
+
+static int append_top(char *buf, size_t len, size_t *off,
+		      const struct sc_top_entry *top, int ntop)
+{
+	char name[32];
+	int i;
+
+	if (append(buf, len, off, ",\"syscalls_top\":["))
+		return -ENOSPC;
+	for (i = 0; i < ntop; i++) {
+		const struct sc_top_entry *e = &top[i];
+
+		if (append(buf, len, off, "%s{\"name\":\"%s\",\"nr\":%u,",
+			   i ? "," : "",
+			   syscall_name(e->nr, name, sizeof(name)), e->nr) ||
+		    append(buf, len, off, "\"count\":%llu,\"errors\":%llu,",
+			   (unsigned long long)e->count,
+			   (unsigned long long)e->errors) ||
+		    append(buf, len, off, "\"total_us\":%llu,\"max_us\":%llu}",
+			   (unsigned long long)(e->total_ns / 1000),
+			   (unsigned long long)(e->max_ns / 1000)))
+			return -ENOSPC;
+	}
+	return append(buf, len, off, "]");
+}
+
+int format_sample_top(char *buf, size_t len, const struct sample_meta *m,
+		      const struct syscall_stats *s,
+		      const struct sc_top_entry *top, int ntop)
+{
 	size_t off = 0;
 	int b;
 
@@ -101,8 +133,12 @@ int format_sample(char *buf, size_t len, const struct sample_meta *m,
 		if (append(buf, len, &off, "%s%llu", b ? "," : "",
 			   (unsigned long long)s->duration_hist[b]))
 			return -ENOSPC;
+	if (append(buf, len, &off, "]"))
+		return -ENOSPC;
 
-	if (append(buf, len, &off, "]}\n"))
+	if (ntop >= 0 && append_top(buf, len, &off, top, ntop))
+		return -ENOSPC;
+	if (append(buf, len, &off, "}\n"))
 		return -ENOSPC;
 	return (int)off;
 }

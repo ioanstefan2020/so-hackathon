@@ -10,6 +10,7 @@
 #include <linux/types.h>
 
 #include "observer.h"
+#include "syscall_top.h"
 
 /* What a sample line says besides the counters. */
 struct sample_meta {
@@ -38,6 +39,14 @@ __u64 stats_syscall_count(const struct syscall_stats *s);
  */
 int format_sample(char *buf, size_t len, const struct sample_meta *m,
 		  const struct syscall_stats *s);
+
+/*
+ * format_sample() plus "syscalls_top" (ntop entries, already sorted).
+ * ntop < 0 leaves the key out (not measured); 0 gives [].
+ */
+int format_sample_top(char *buf, size_t len, const struct sample_meta *m,
+		      const struct syscall_stats *s,
+		      const struct sc_top_entry *top, int ntop);
 
 /*
  * C1 "observer_start" line. pid is pids[0]; kernel is JSON-escaped.
