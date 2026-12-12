@@ -23,10 +23,31 @@ from pitwall.channels.ntfy import (
     subscribe_url,
 )
 from pitwall.channels.terminal import write_card
+from pitwall.demo import (
+    DEFAULT_AUTO_DELAY_S,
+    DEFAULT_DURATION_S,
+    DEFAULT_FIXTURE,
+    DEFAULT_FIXTURE_PACE_S,
+    DEFAULT_INTERVAL_MS,
+    DEFAULT_NOISE_AT_S,
+    DEFAULT_OBSERVER,
+    DEFAULT_SCENARIO,
+    DemoConfig,
+    LiveSession,
+    format_timeline,
+    resolve_saved_push_topic,
+    run_demo,
+)
 from pitwall.engine import Engine, EngineContext, diagnose_file, findings_to_dicts
-from pitwall.fixer import DEFAULT_JOURNAL_PATH, apply as apply_fix, plan as plan_fix, undo as undo_fix, undo_all as undo_all_fixes
-from pitwall.model import Finding, Sample
-from pitwall.narrator import explain_why, narrate
+from pitwall.fixer import (
+    DEFAULT_JOURNAL_PATH,
+    apply as apply_fix,
+    plan as plan_fix,
+    undo as undo_fix,
+    undo_all as undo_all_fixes,
+)
+from pitwall.model import Finding
+from pitwall.narrator import narrate
 from pitwall.reader import ReaderStats, iter_records, read_observer
 from pitwall.web import StatusServer
 
@@ -74,6 +95,25 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="PORT",
         help="serve projector status page on http://127.0.0.1:PORT",
     )
+    watch.add_argument(
+        "--auto-fix",
+        action="store_true",
+        help="automatically apply safe fixes when an actionable finding appears",
+    )
+    watch.add_argument(
+        "--interval-ms",
+        "-i",
+        type=int,
+        default=None,
+        metavar="MS",
+        help="observer sampling interval in ms (passed to observer -i)",
+    )
+    watch.add_argument(
+        "--msg-layout",
+        choices=("net", "unix"),
+        default=None,
+        help="enable per-message latency tracking in observer",
+    )
     watch.add_argument("cmd", nargs=argparse.REMAINDER, help="optional '-- CMD...' to launch")
 
     setup_push = sub.add_parser("setup-push", help="create/show ntfy phone & watch push topic")
@@ -97,8 +137,38 @@ def _build_parser() -> argparse.ArgumentParser:
     fix_undo_group.add_argument("--all", action="store_true", help="undo all active fixes in reverse order")
     fix_undo.add_argument("--journal", type=Path, default=DEFAULT_JOURNAL_PATH, help="path to actions journal")
 
-    demo = sub.add_parser("demo", help="run the stage demo (coming in I5.3)")
-    demo.add_argument("rest", nargs=argparse.REMAINDER)
+    demo = sub.add_parser("demo", help="run the one-command Pitwall stage demo")
+    demo.add_argument("--dry-run", action="store_true", help="print the demo timeline and exit")
+    demo.add_argument("--fixtures", action="store_true", help="replay noisy-neighbor.jsonl offline (dry-run fixer)")
+    demo.add_argument("--fixture", type=Path, default=DEFAULT_FIXTURE, help="fixture JSONL path for --fixtures")
+    demo.add_argument("--auto", action="store_true", help="apply the fix automatically after --auto-delay seconds")
+    demo.add_argument("--auto-delay", type=float, default=DEFAULT_AUTO_DELAY_S, metavar="SEC")
+    demo.add_argument("--pace", type=float, default=DEFAULT_FIXTURE_PACE_S, metavar="SEC", help="delay per sample in --fixtures")
+    demo.add_argument("--web", type=int, default=None, metavar="PORT", help="status page port (default 8080 live, 0 fixtures)")
+    demo.add_argument("--no-web", action="store_true", help="disable the local web status page")
+    demo.add_argument(
+        "--push",
+        nargs="?",
+        const="__saved__",
+        default=None,
+        metavar="TOPIC",
+        help="push alerts to ntfy topic (uses saved topic if omitted)",
+    )
+    demo.add_argument("--no-push", action="store_true", help="disable ntfy push alerts")
+    demo.add_argument(
+        "--ntfy-server",
+        default=os.environ.get("PITWALL_NTFY_SERVER", DEFAULT_SERVER),
+        help="ntfy server URL (default: https://ntfy.sh)",
+    )
+    demo.add_argument("--audience", choices=("trader", "ops", "dev"), default="trader")
+    demo.add_argument("--duration", type=int, default=DEFAULT_DURATION_S, metavar="SEC")
+    demo.add_argument("--noise-at", type=int, default=DEFAULT_NOISE_AT_S, metavar="SEC")
+    demo.add_argument("--interval-ms", type=int, default=DEFAULT_INTERVAL_MS, metavar="MS")
+    demo.add_argument("--cpu", type=int, default=None)
+    demo.add_argument("--ipc", choices=("net", "unix", "shm"), default="net")
+    demo.add_argument("--observer", type=Path, default=DEFAULT_OBSERVER)
+    demo.add_argument("--scenario", type=Path, default=DEFAULT_SCENARIO)
+    demo.add_argument("--json", action="store_true", help="print findings, actions, and messages as JSON")
     return p
 
 
@@ -177,36 +247,6 @@ def _make_push_channel(args: argparse.Namespace) -> NtfyChannel | None:
     return NtfyChannel(topic, server=args.ntfy_server)
 
 
-def _record_web_sample(web: StatusServer | None, rec: Any) -> None:
-    if web is None or not isinstance(rec, Sample):
-        return
-    if rec.msg is not None and isinstance(rec.msg.get("p99_us"), (int, float)):
-        web.store.record_latency(
-            rec.ts_ms, float(rec.msg["p99_us"]) / 1000.0, metric_label="msg p99"
-        )
-    elif rec.runnable_delay_ms is not None:
-        web.store.record_latency(
-            rec.ts_ms, float(rec.runnable_delay_ms), metric_label="CPU wait"
-        )
-
-
-def _emit_finding(
-    finding: Any,
-    audience: str,
-    push: NtfyChannel | None,
-    web: StatusServer | None = None,
-    *,
-    to_stdout: bool = True,
-) -> None:
-    msg = narrate(finding, audience=audience)
-    if to_stdout:
-        write_card(msg)
-    if push is not None:
-        push.send(msg)
-    if web is not None:
-        web.store.set_message(msg, why=explain_why(finding))
-
-
 def _cmd_watch(args: argparse.Namespace) -> int:
     if args.duration is not None and (not math.isfinite(args.duration) or args.duration <= 0):
         print("error: --duration must be a positive number of seconds", file=sys.stderr)
@@ -220,6 +260,10 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         if cmd_tail and cmd_tail[0] == "--":
             cmd_tail = cmd_tail[1:]
         obs_args = [args.observer]
+        if args.interval_ms is not None:
+            obs_args.extend(["-i", str(args.interval_ms)])
+        if args.msg_layout is not None:
+            obs_args.extend(["--msg-layout", args.msg_layout])
         if args.duration is not None:
             obs_args.extend(["-d", str(max(1, int(math.ceil(args.duration))))])
         if args.pid is not None:
@@ -234,34 +278,39 @@ def _cmd_watch(args: argparse.Namespace) -> int:
 
     eng = _make_engine(baseline=baseline, audience=args.audience)
     push = _make_push_channel(args)
-
-    web: StatusServer | None = None
-    if args.web is not None:
-        web = StatusServer(port=args.web).start()
+    web = StatusServer(port=args.web) if args.web is not None else None
+    session = LiveSession(
+        eng,
+        audience=args.audience,
+        push=push,
+        web=web,
+        auto_delay_s=0.0 if args.auto_fix else None,
+        quiet=args.json,
+    )
+    session.start()
+    if web is not None:
         print(f"Pitwall status page: {web.url}/", file=sys.stderr, flush=True)
 
-    collected: list[Finding] = []
     deadline = time.monotonic() + args.duration if args.duration is not None else None
     try:
         for rec in records:
-            _record_web_sample(web, rec)
-            for f in eng.process(rec):
-                collected.append(f)
-                _emit_finding(f, args.audience, push, web, to_stdout=not args.json)
+            session.process_record(rec)
+            session.maybe_auto_apply()
             if deadline is not None and time.monotonic() >= deadline:
                 break
+    except KeyboardInterrupt:
+        pass
     except FileNotFoundError:
         print(f"error: observer binary not found: {args.observer}", file=sys.stderr)
         return 2
     finally:
+        session.stop()
         close_fn = getattr(records, "close", None)
         if callable(close_fn):
             close_fn()
-        if web is not None:
-            web.stop()
 
     if args.json:
-        print(json.dumps(_build_report_json(collected, args.audience), indent=2))
+        print(json.dumps(_build_report_json(session.findings, args.audience), indent=2))
     return 0
 
 
@@ -294,6 +343,84 @@ def _cmd_fix(args: argparse.Namespace) -> int:
     return 1
 
 
+def _cmd_demo(args: argparse.Namespace) -> int:
+    if args.duration <= 0 or args.noise_at < 0 or args.interval_ms < 10:
+        print("error: invalid demo timing arguments", file=sys.stderr)
+        return 1
+    if not math.isfinite(args.pace) or args.pace < 0 or not math.isfinite(args.auto_delay) or args.auto_delay < 0:
+        print("error: --pace and --auto-delay must be non-negative", file=sys.stderr)
+        return 1
+
+    if args.no_web:
+        web_port = None
+    elif args.web is not None:
+        web_port = args.web
+    else:
+        web_port = 0 if args.fixtures else 8080
+
+    push_topic: str | None = None
+    if not args.no_push:
+        if args.push == "__saved__":
+            topic, _ = load_or_create_topic()
+            push_topic = topic
+        elif args.push is not None:
+            push_topic = args.push
+        elif not args.fixtures:
+            push_topic = os.environ.get("PITWALL_PUSH_TOPIC") or resolve_saved_push_topic()
+
+    cfg = DemoConfig(
+        fixtures=args.fixtures,
+        fixture_path=args.fixture,
+        auto=args.auto,
+        auto_delay_s=args.auto_delay,
+        pace_s=args.pace,
+        web_port=web_port,
+        push_topic=push_topic,
+        ntfy_server=args.ntfy_server,
+        audience=args.audience,
+        duration_s=args.duration,
+        noise_at_s=args.noise_at,
+        interval_ms=args.interval_ms,
+        cpu=args.cpu,
+        ipc=args.ipc,
+        observer_bin=args.observer,
+        scenario_script=args.scenario,
+        json_output=args.json,
+    )
+
+    if args.dry_run:
+        print(format_timeline(cfg))
+        return 0
+
+    try:
+        result = run_demo(cfg)
+    except (FileNotFoundError, PermissionError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 3
+
+    if args.json:
+        payload = {
+            "status": "degraded" if result.findings else "ok",
+            "verdict": result.verdict,
+            "findings": findings_to_dicts(result.findings),
+            "actions": [a.to_dict() for a in result.actions],
+            "messages": result.messages,
+        }
+        print(json.dumps(payload, indent=2))
+    else:
+        mode = " (dry-run)" if cfg.fixtures else ""
+        if result.verdict:
+            print(f"Demo complete{mode}. Verdict: {result.verdict}", flush=True)
+        elif result.interrupted:
+            print(f"Demo stopped cleanly{mode}.", flush=True)
+        else:
+            print(f"Demo complete{mode}.", flush=True)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -311,6 +438,5 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "fix":
         return _cmd_fix(args)
     if args.command == "demo":
-        print("pitwall demo: coming in I5.3")
-        return 0
+        return _cmd_demo(args)
     return 1

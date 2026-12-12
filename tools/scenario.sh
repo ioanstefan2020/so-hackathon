@@ -36,6 +36,7 @@ duration=30
 ipc=net
 noise_at=15
 rate=1000
+threads=1
 
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -65,6 +66,11 @@ while [ $# -gt 0 ]; do
 	--rate)
 		[ $# -ge 2 ] && is_uint "$2" && [ "$2" -ge 1 ] || usage
 		rate=$2
+		shift 2
+		;;
+	--threads)
+		[ $# -ge 2 ] && is_uint "$2" && [ "$2" -ge 1 ] || usage
+		threads=$2
 		shift 2
 		;;
 	*)
@@ -200,7 +206,7 @@ if [ "$scenario" != calm ] && [ "$noise_at" -lt "$duration" ]; then
 	case $scenario in
 	noisy-neighbor)
 		comm="backup-job"
-		"$gen_bin" --kind spin --comm "$comm" --pin "$cpu" --duration "$noise_dur" >/dev/null 2>&1 &
+		"$gen_bin" --kind spin --comm "$comm" --pin "$cpu" --threads "$threads" --duration "$noise_dur" >/dev/null 2>&1 &
 		;;
 	io-storm)
 		comm="log-shipper"

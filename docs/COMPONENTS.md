@@ -124,8 +124,8 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 
 ## scenarios (I2.1): ✅
 - **What:** Scenario runner (`tools/scenario.sh`) starting a paced feed producer + unmodified `market-data` consumer pinned to the same CPU, plus an optional `syscall-gen` noise maker (`noisy-neighbor`, `io-storm`, `mem-pressure`) after `--noise-at` seconds, with full process cleanup on exit or SIGINT/SIGTERM.
-- **Run:** `tools/scenario.sh <calm|noisy-neighbor|io-storm|mem-pressure> [--duration SEC] [--cpu N] [--ipc net|unix|shm] [--noise-at SEC] [--rate N]`
-- **Input:** Defaults: `--duration 30`, `--cpu` = last online CPU, `--ipc net`, `--noise-at 15`, `--rate 1000`.
+- **Run:** `tools/scenario.sh <calm|noisy-neighbor|io-storm|mem-pressure> [--duration SEC] [--cpu N] [--ipc net|unix|shm] [--noise-at SEC] [--rate N] [--threads N]`
+- **Input:** Defaults: `--duration 30`, `--cpu` = last online CPU, `--ipc net`, `--noise-at 15`, `--rate 1000`, `--threads 1` (`--threads` applies to `noisy-neighbor` `backup-job`).
 - **Output:** Line-buffered JSON on stdout (first immediately, second when noise starts):
   ```json
   {"scenario":"noisy-neighbor","consumer":410296,"producer":410273,"noise":null,"cpu":15}
@@ -155,7 +155,7 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 - **How to add a detector:** Create `pitwall/detectors/<name>.py` with `@detector("<kind>")` on `def detect(window, baseline, ctx) -> list[Finding]`. It is auto-discovered on `Engine()` startup.
 - **Run:** `python3 -m pitwall diagnose tests/fixtures/samples/calm.jsonl --json`
 - **Input / Output:** Reads C1 JSONL (`docs/CONTRACTS.md`); CLI wires `RobustBaseline` and `impact.make_impact_fn(impact.load_config())`, and outputs `{"status": "ok"|"degraded", "findings": [C2...], "messages": [C3...]}` (`--json`) or terminal cards. Exit code 2 on missing/unreadable file.
-- **Limits:** `Engine()` defaults to `NullBaseline` and `identity_impact` when instantiated directly without arguments (CLI wires `RobustBaseline` + `impact_fn`); `demo` is a stub until I5.3.
+- **Limits:** `Engine()` defaults to `NullBaseline` and `identity_impact` when instantiated directly without arguments (CLI wires `RobustBaseline` + `impact_fn`); `watch` wires `LiveSession` (`--auto-fix`, `--web`, `--push` reply listener, `--interval-ms`, `--msg-layout`) and `demo` delegates to `pitwall/demo.py`.
 - **Tests:** `tools/test.sh tests/py/test_engine_skeleton.py` (no root).
 
 ## baseline (D3.1): ✅
@@ -456,7 +456,38 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 - **Limits:** `watch --duration` on `--stdin` stops once a record arrives at or past the deadline (does not interrupt an idle blocked `stdin` read without input); live `--pid` / `-- CMD` passes `-d SEC` directly to `observer` and requires root. Skill safety rule: always run `pitwall fix apply ... --dry-run` and ask the human before applying.
 - **Tests:** `tools/test.sh tests/py/test_agent_skill.py` (no root; executes every `tests/fixtures` bash block in `.claude/skills/pitwall/SKILL.md` and validates C2/C3 JSON).
 
-## demo (I5.3): ⬜
+## demo (I5.3): 🚧 (code & tests done; pending 2x live rehearsal on demo laptop)
+- **What:** One-command live and offline Pitwall demo (`tools/demo.sh`, `python3 -m pitwall demo`, `pitwall/demo.py`) plus shared interactive `LiveSession` (`watch --web`/`--push`/`--auto-fix`) and stage run-of-show (`docs/DEMO.md`).
+- **Run:**
+  - `tools/demo.sh --dry-run` (prints timeline, exits 0)
+  - `tools/demo.sh --fixtures --auto` (replays `tests/fixtures/samples/noisy-neighbor.jsonl` through Engine, Narrator, StatusServer, and Verifier with dry-run fixer, no root)
+  - `sudo tools/demo.sh [--auto] [--push [TOPIC]] [--no-push] [--web PORT] [--audience trader|ops|dev]` (live stage demo: builds Bazel targets, runs `scenario.sh noisy-neighbor --noise-at 20 --threads 3` + `observer -i 500 --msg-layout net`, moves producer off the contended core, renices `backup-job` to `-20`, waits for Fix tap or `--auto` after 8 s, verifies before/after, and cleans up + undoes all fixes on Ctrl-C)
+- **Input:** C1 observer stream (live `observer` or `--fixture PATH`), interactive actions from projector page (`POST /action`) or ntfy replies (`listen_replies()`), or `--auto` timer (`--auto-delay SEC`).
+- **Output:** Real output (`tools/demo.sh --fixtures --auto --pace 0.01`):
+  ```text
+  Pitwall status page: http://127.0.0.1:37647/
+  Replaying noisy-neighbor.jsonl (dry-run fixer)...
+  ┌─ WARN ───────────────────────────────────────────────────────────────┐
+  │ Your price feed is 125 ms behind                                     │
+  ├──────────────────────────────────────────────────────────────────────┤
+  │ `backup-job` is sharing its CPU. Traders saw stale prices 4% of the  │
+  │ time (about $15,342/hour).                                           │
+  │                                                                      │
+  │ Actions: [Fix it]  [Why?]  [Snooze 1h]                               │
+  └──────────────────────────────────────────────────────────────────────┘
+  Detected cpu_contention; awaiting fix...
+  Applying fix: dry-run: pid 4242 -> CPU 15
+  ┌─ INFO ───────────────────────────────────────────────────────────────┐
+  │ Fixed. Latency is back to normal                                     │
+  ├──────────────────────────────────────────────────────────────────────┤
+  │ Fixed. CPU wait 280 ms -> 0.57 ms (492x faster). Undo anytime.       │
+  │                                                                      │
+  │ Actions: [Undo]                                                      │
+  └──────────────────────────────────────────────────────────────────────┘
+  Demo complete (dry-run). Verdict: improved
+  ```
+- **Limits:** Live mode requires `sudo` for eBPF `observer` and `nice -20` / `sched_setaffinity`; `--fixtures` mode uses dry-run fixer (`dry_run: true` in C4 output) without modifying `/proc` or `~/.cache/pitwall/actions.jsonl`; `docs/DEMO.md` covers the 2-minute run-of-show, pre-stage checklist, and Wi-Fi fallback Plan B.
+- **Tests:** `tools/test.sh tests/py/test_demo.py` (no root).
 
 ---
 
