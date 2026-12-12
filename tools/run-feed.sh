@@ -36,7 +36,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
 if [ -n "${SUDO_USER:-}" ]; then
-	sudo -u "$SUDO_USER" env PATH="$PATH" bazel build //observer //feed/... //market-data/... >/dev/null
+	sudo -u "$SUDO_USER" bash -lc "export PATH=\"\$HOME/.local/bin:\$PATH\"; cd '$root' && bazel build //observer //feed/... //market-data/..." >/dev/null
 else
 	bazel build //observer //feed/... //market-data/... >/dev/null
 fi
@@ -107,7 +107,7 @@ else
 fi
 
 if [ -n "${SUDO_USER:-}" ]; then
-	chown "$SUDO_USER":"$SUDO_USER" "$out" 2>/dev/null || true
+	chown "$SUDO_USER":"$SUDO_USER" "$root/results" "$out" 2>/dev/null || true
 fi
 
 echo "Observer output: $out ($(wc -l <"$out") lines)"

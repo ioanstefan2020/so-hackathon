@@ -41,7 +41,11 @@ sudo=sudo
 
 root=$(cd "$(dirname "$0")" && pwd)
 cd "$root"
-bazel build //... >/dev/null
+if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+	sudo -u "$SUDO_USER" bash -lc "export PATH=\"\$HOME/.local/bin:\$PATH\"; cd '$root' && bazel build //..." >/dev/null
+else
+	bazel build //... >/dev/null
+fi
 
 bin=$root/bazel-bin
 out=$root/results/$workload-$ipc-$role.json
@@ -75,5 +79,9 @@ pids+=("$!")
 wait "$consumer" "$producer" || true
 # Let the observer emit the last interval.
 sleep 1.5
+
+if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+	chown "$SUDO_USER":"$SUDO_USER" "$root/results" "$out" 2>/dev/null || true
+fi
 
 echo "Observer output: $out ($(wc -l <"$out") samples)"
