@@ -6,6 +6,7 @@
 #include "observer.h"
 #include "buckets.h"
 #include "sched_account.h"
+#include "culprit_account.h"
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
@@ -60,6 +61,24 @@ struct {
 	__type(value, struct sched_stats);
 } sched SEC(".maps");
 
+/* Who held each CPU lately (D2.3): one slice history per CPU. */
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct cpu_slices);
+} cpu_slices SEC(".maps");
+
+/* Wait charged per (target, culprit process), per CPU (D2.3). User space
+ * reads and deletes the keys every interval.
+ */
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_HASH);
+	__uint(max_entries, 4096);
+	__type(key, struct culprit_key);
+	__type(value, struct culprit_stats);
+} culprits SEC(".maps");
+
 struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
 	__uint(max_entries, 256 * 1024);
@@ -71,6 +90,12 @@ __u64 events_dropped;
 __u64 syscall_nrs_dropped;
 /* Interval number; user space bumps it before each read (for max_ns). */
 __u64 epoch;
+/* A wait longer than this gives a slow_wait event; 0: never. Set by user
+ * space after load.
+ */
+__u64 slow_wait_ns;
+/* culprits updates lost because the map was full. */
+__u64 culprits_dropped;
 
 static __always_inline bool is_target(__u32 tgid)
 {
@@ -253,12 +278,15 @@ static __always_inline struct sched_stats *tgid_sched(__u32 tgid)
  * process. A dead thread's last switch-out is counted, then forgotten.
  */
 static __always_inline void sched_event(struct task_struct *p, __u32 ev,
-					__u64 now, bool dead)
+					__u64 now, bool dead,
+					struct sched_delta *out)
 {
 	__u32 tid = p->pid, tgid = p->tgid;
 	struct sched_thread *t;
 	struct sched_stats *s;
 	struct sched_delta d;
+
+	sched_zero_delta(out);
 
 	t = bpf_map_lookup_elem(&sched_threads, &tid);
 	if (!t) {
@@ -293,6 +321,77 @@ static __always_inline void sched_event(struct task_struct *p, __u32 ev,
 	}
 	if (dead)
 		bpf_map_delete_elem(&sched_threads, &tid);
+	*out = d;
+}
+
+/* ---- wait culprits (D2.3) ---- */
+
+static __always_inline void emit_slow_wait(struct task_struct *p, __u64 wait,
+					   const struct cpu_slices *h,
+					   const struct culprit_charge *best)
+{
+	struct observer_event *e;
+
+	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+	if (!e) {
+		__sync_fetch_and_add(&events_dropped, 1);
+		return;
+	}
+	e->type = EV_SLOW_WAIT;
+	e->pid = p->tgid;
+	e->ppid = 0;
+	e->exit_status = 0;
+	e->tid = p->pid;
+	e->cpu = bpf_get_smp_processor_id();
+	e->wait_ns = wait;
+	e->pad = 0;
+	if (best) {
+		e->culprit = best->tgid;
+		culprit_copy_comm(e->comm,
+				  h->s[best->slot & (CULPRIT_HIST - 1)].comm);
+	} else {
+		e->culprit = 0;
+		__builtin_memset(e->comm, 0, sizeof(e->comm));
+	}
+	bpf_ringbuf_submit(e, 0);
+}
+
+/* Target thread p waited on this CPU from ws to we: charge whoever held it. */
+static __always_inline void charge_wait(struct task_struct *p,
+					const struct cpu_slices *h, __u64 ws,
+					__u64 we)
+{
+	struct culprit_charge c[CULPRIT_HIST] = {};
+	__u64 limit = slow_wait_ns;
+	int i, n, best;
+
+	n = culprit_split(h, ws, we, c);
+	for (i = 0; i < n && i < CULPRIT_HIST; i++) {
+		struct culprit_key k = {.tgid = p->tgid, .culprit = c[i].tgid};
+		struct culprit_stats *v;
+
+		v = bpf_map_lookup_elem(&culprits, &k);
+		if (!v) {
+			struct culprit_stats zero = {};
+
+			bpf_map_update_elem(&culprits, &k, &zero, BPF_NOEXIST);
+			v = bpf_map_lookup_elem(&culprits, &k);
+			if (!v) {
+				__sync_fetch_and_add(&culprits_dropped, 1);
+				continue;
+			}
+		}
+		v->wait_ns += c[i].ns;
+		v->waits++;
+		culprit_copy_comm(v->comm,
+				  h->s[c[i].slot & (CULPRIT_HIST - 1)].comm);
+	}
+	if (limit && we - ws > limit) {
+		best = culprit_biggest(c, n);
+		emit_slow_wait(p, we - ws, h,
+			       best >= 0 && best < CULPRIT_HIST ? &c[best]
+								: NULL);
+	}
 }
 
 SEC("tp_btf/sched_switch")
@@ -300,21 +399,38 @@ int BPF_PROG(on_switch, bool preempt, struct task_struct *prev,
 	     struct task_struct *next, unsigned int prev_state)
 {
 	__u64 now = bpf_ktime_get_ns();
+	char comm[OBSERVER_COMM_LEN];
+	struct sched_delta d;
+	struct cpu_slices *h;
+	__u32 zero = 0;
 
 	/* TASK_RUNNING (0) when switched out: preempted, still runnable */
 	if (is_target(prev->tgid))
 		sched_event(prev,
 			    prev_state == 0 ? SCHED_EV_PREEMPT : SCHED_EV_BLOCK,
-			    now, prev_state & OBS_TASK_DEAD);
-	if (is_target(next->tgid))
-		sched_event(next, SCHED_EV_SWITCH_IN, now, false);
+			    now, prev_state & OBS_TASK_DEAD, &d);
+
+	/* Every switch, any process: remember who held this CPU until now. */
+	h = bpf_map_lookup_elem(&cpu_slices, &zero);
+	if (h) {
+		bpf_probe_read_kernel(comm, sizeof(comm), prev->comm);
+		culprit_record(h, prev->tgid, comm, now);
+	}
+
+	if (is_target(next->tgid)) {
+		sched_event(next, SCHED_EV_SWITCH_IN, now, false, &d);
+		if (d.has_delay && h && d.delay_ns <= now)
+			charge_wait(next, h, now - d.delay_ns, now);
+	}
 	return 0;
 }
 
 static __always_inline int on_wake(struct task_struct *p)
 {
+	struct sched_delta d;
+
 	if (is_target(p->tgid))
-		sched_event(p, SCHED_EV_WAKEUP, bpf_ktime_get_ns(), false);
+		sched_event(p, SCHED_EV_WAKEUP, bpf_ktime_get_ns(), false, &d);
 	return 0;
 }
 

@@ -157,8 +157,9 @@ int format_sample_all(char *buf, size_t len, const struct sample_meta *m,
 		return -ENOSPC;
 	if (sched && sched_append_json(buf, len, &off, sched))
 		return -ENOSPC;
-	(void)culprits; /* TODO(D2.3) */
-	(void)nculprits;
+	if (nculprits >= 0 &&
+	    culprit_append_json(buf, len, &off, culprits, nculprits))
+		return -ENOSPC;
 	if (append(buf, len, &off, "}\n"))
 		return -ENOSPC;
 	return (int)off;
