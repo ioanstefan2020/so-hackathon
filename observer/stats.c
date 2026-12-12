@@ -106,6 +106,14 @@ int format_sample_top(char *buf, size_t len, const struct sample_meta *m,
 		      const struct syscall_stats *s,
 		      const struct sc_top_entry *top, int ntop)
 {
+	return format_sample_full(buf, len, m, s, top, ntop, NULL);
+}
+
+int format_sample_full(char *buf, size_t len, const struct sample_meta *m,
+		       const struct syscall_stats *s,
+		       const struct sc_top_entry *top, int ntop,
+		       const struct sched_report *sched)
+{
 	size_t off = 0;
 	int b;
 
@@ -137,6 +145,8 @@ int format_sample_top(char *buf, size_t len, const struct sample_meta *m,
 		return -ENOSPC;
 
 	if (ntop >= 0 && append_top(buf, len, &off, top, ntop))
+		return -ENOSPC;
+	if (sched && sched_append_json(buf, len, &off, sched))
 		return -ENOSPC;
 	if (append(buf, len, &off, "}\n"))
 		return -ENOSPC;

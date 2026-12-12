@@ -26,6 +26,7 @@
 #include "cli.h"
 #include "observer.h"
 #include "observer.skel.h"
+#include "sched_account.h"
 #include "stats.h"
 
 /* Exit codes, contract C5. */
@@ -52,10 +53,14 @@ struct target {
 	pid_t pid;
 	struct syscall_stats prev; /* totals at the last sample */
 	bool exited;
-	int exit_code;		   /* -1 = unknown */
-	int signal;		   /* > 0 if killed by a signal */
-	struct sc_counts *sc_cur;  /* [SC_MAX_NR] per-syscall totals, now */
-	struct sc_counts *sc_prev; /* [SC_MAX_NR] at the last sample */
+	int exit_code;		       /* -1 = unknown */
+	int signal;		       /* > 0 if killed by a signal */
+	struct sc_counts *sc_cur;      /* [SC_MAX_NR] per-syscall totals, now */
+	struct sc_counts *sc_prev;     /* [SC_MAX_NR] at the last sample */
+	struct sched_stats sched_cur;  /* scheduler counters, now */
+	struct sched_stats sched_prev; /* at the last sample */
+	__u64 inflight_ns; /* CPU time of slices running right now */
+	__u64 cpu_prev_ns; /* total CPU time at the last sample */
 };
 
 struct observer {
@@ -65,6 +70,7 @@ struct observer {
 	int nt, cap;
 	struct syscall_stats *percpu;
 	struct syscall_nr_stats *nr_percpu;
+	struct sched_stats *sched_percpu;
 	int ncpus;
 	FILE *out;
 	pid_t child; /* launch mode: the command we started, else 0 */
@@ -268,6 +274,62 @@ static int read_totals(struct observer *obs, pid_t pid,
 	return 0;
 }
 
+/* Each target's scheduler counters into sched_cur (zero if none yet). */
+static int read_sched(struct observer *obs)
+{
+	int i, err;
+
+	for (i = 0; i < obs->nt; i++) {
+		struct target *t = &obs->t[i];
+		__u32 key = t->pid;
+
+		err = bpf_map__lookup_elem(
+			obs->skel->maps.sched, &key, sizeof(key),
+			obs->sched_percpu,
+			sizeof(*obs->sched_percpu) * obs->ncpus, 0);
+		if (err == -ENOENT) {
+			memset(&t->sched_cur, 0, sizeof(t->sched_cur));
+			continue;
+		}
+		if (err)
+			return err;
+		sched_sum_percpu(obs->sched_percpu, obs->ncpus, &t->sched_cur);
+	}
+	return 0;
+}
+
+/*
+ * CPU time of the slices running right now, per target. A thread that
+ * never leaves its CPU has no completed slice to count, so without this a
+ * busy spinner would show 0%. Read after read_sched(): a slice that ends in
+ * between is missed this round and counted whole the next.
+ */
+static void read_inflight(struct observer *obs)
+{
+	const struct bpf_map *map = obs->skel->maps.sched_threads;
+	__u64 now = now_ns(CLOCK_MONOTONIC); /* = bpf_ktime_get_ns() */
+	struct sched_thread v;
+	__u32 key, next;
+	bool first = true;
+	int i;
+
+	for (i = 0; i < obs->nt; i++)
+		obs->t[i].inflight_ns = 0;
+	while (!bpf_map__get_next_key(map, first ? NULL : &key, &next,
+				      sizeof(next))) {
+		struct target *t;
+
+		first = false;
+		key = next;
+		if (bpf_map__lookup_elem(map, &key, sizeof(key), &v, sizeof(v),
+					 0))
+			continue; /* deleted meanwhile */
+		t = find_target(obs, v.tgid);
+		if (t)
+			t->inflight_ns += sched_inflight_ns(&v, now);
+	}
+}
+
 /*
  * Read the whole syscall_nrs map into each target's sc_cur. Keys of
  * processes we no longer watch are deleted. epoch is the interval that just
@@ -342,11 +404,17 @@ static int emit_round(struct observer *obs, long long interval_ms)
 	err = read_syscall_nrs(obs, epoch);
 	if (err)
 		return err;
+	err = read_sched(obs);
+	if (err)
+		return err;
+	read_inflight(obs);
 
 	for (i = 0; i < obs->nt; i++) {
 		struct target *t = &obs->t[i];
 		struct syscall_stats cur, delta;
 		struct sc_counts *swap;
+		struct sched_report sr;
+		__u64 cpu_now;
 
 		err = read_totals(obs, t->pid, &cur);
 		if (err)
@@ -362,9 +430,16 @@ static int emit_round(struct observer *obs, long long interval_ms)
 		t->sc_prev = t->sc_cur;
 		t->sc_cur = swap;
 
+		cpu_now = t->sched_cur.cpu_ns + t->inflight_ns;
+		sched_interval(&t->sched_cur, &t->sched_prev, cpu_now,
+			       t->cpu_prev_ns,
+			       (__u64)interval_ms * NSEC_PER_MSEC, &sr);
+		t->sched_prev = t->sched_cur;
+		t->cpu_prev_ns = cpu_now;
+
 		err = write_line(obs, line,
-				 format_sample_top(line, sizeof(line), &m,
-						   &delta, top, ntop));
+				 format_sample_full(line, sizeof(line), &m,
+						    &delta, top, ntop, &sr));
 		if (err)
 			return err;
 	}
@@ -384,6 +459,8 @@ static int emit_round(struct observer *obs, long long interval_ms)
 		if (err)
 			return err;
 		bpf_map__delete_elem(obs->skel->maps.stats, &key, sizeof(key),
+				     0);
+		bpf_map__delete_elem(obs->skel->maps.sched, &key, sizeof(key),
 				     0);
 		bpf_map__delete_elem(obs->skel->maps.targets, &key, sizeof(key),
 				     0);
@@ -643,7 +720,8 @@ int main(int argc, char **argv)
 	}
 	obs.percpu = calloc(obs.ncpus, sizeof(*obs.percpu));
 	obs.nr_percpu = calloc(obs.ncpus, sizeof(*obs.nr_percpu));
-	if (!obs.percpu || !obs.nr_percpu) {
+	obs.sched_percpu = calloc(obs.ncpus, sizeof(*obs.sched_percpu));
+	if (!obs.percpu || !obs.nr_percpu || !obs.sched_percpu) {
 		perror("observer: calloc");
 		goto out;
 	}
@@ -750,6 +828,7 @@ out:
 		fclose(obs.out);
 	free(obs.percpu);
 	free(obs.nr_percpu);
+	free(obs.sched_percpu);
 	for (i = 0; i < obs.nt; i++)
 		free_target(&obs.t[i]);
 	free(obs.t);
