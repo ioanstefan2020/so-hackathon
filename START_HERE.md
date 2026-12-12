@@ -43,20 +43,22 @@ It will:
 
 Then say "next task" again. That's the whole loop.
 
-### Using Gemini CLI instead (or when Claude tokens run out)
+### Using Antigravity (`agy`) or Gemini CLI instead
 
 ```bash
-gemini -m gemini-4-hydrogen      # from the repo folder
+agy --model gemini-4-hydrogen-high      # Antigravity in the terminal, from the repo folder
+gemini -m gemini-4-hydrogen             # or Gemini CLI
 ```
 
-- It reads `AGENTS.md` + `GEMINI.md`, uses the same skills (`.agents/skills` → `.claude/skills`), and the same SessionStart hook pulls `main` and shows your next task.
+- Both read `AGENTS.md` + `GEMINI.md`, use the same skills (`.agents/skills` → `.claude/skills`), and a session-start hook pulls `main` and names your next task. This was tested live with `agy`.
 - Say the same thing: **work on my next task**.
-- Thinking level: `high`, the default. Switch to `gemini-4-neon` (`/model`) for a hard bug.
-- Claude and Gemini sessions can take turns on the same task: the state is in the task card, `handoffs/` and git, not in the chat.
+- Model: `gemini-4-hydrogen-high` for normal tasks; `gemini-4-neon-high` for a hard bug (`agy models` lists them all).
+- The agent can't type sudo passwords: run root commands yourself in a second terminal.
+- Claude and Gemini/Antigravity sessions can take turns on the same task: the state is in the task card, `handoffs/` and git, not in the chat.
 
 ## 3. Things you'll be asked to do (the agent can't)
 
-| when | you run (in Claude Code, prefix with `!`) |
+| when | you run (Claude Code: prefix with `!`; agy: a second terminal) |
 |---|---|
 | a task has root-only tests | `! sudo tools/test.sh --integration tests/integration/<file>.py` |
 | collecting results (I2.2) | `! sudo tools/run-all.sh` |

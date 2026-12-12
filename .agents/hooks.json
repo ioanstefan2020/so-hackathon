@@ -1,0 +1,12 @@
+{
+  "agent-sync": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "cd \"$(git rev-parse --show-toplevel 2>/dev/null || echo .)\" && tools/agent-sync.sh pull --session-start --format antigravity 2>/dev/null || echo '{}'",
+        "timeout": 60
+      }
+    ]
+  }
+}

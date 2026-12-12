@@ -75,10 +75,14 @@ do_save() {
 
 session_start() {
 	# Called by the SessionStart hook: never fail, keep output short (it is
-	# added to the agent's context). --format gemini wraps it in the JSON
-	# that Gemini CLI hooks expect.
+	# added to the agent's context). --format gemini|antigravity wraps it
+	# in the JSON those tools' hooks expect.
 	if [ "${1:-}" = gemini ]; then
 		session_start_text | python3 -c 'import json,sys; print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": sys.stdin.read()}}))'
+		exit 0
+	fi
+	if [ "${1:-}" = antigravity ]; then
+		session_start_text | python3 -c 'import json,sys; print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": sys.stdin.read()}}]}))'
 		exit 0
 	fi
 	session_start_text
