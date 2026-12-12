@@ -5,7 +5,6 @@ Quick add: `tools/agent-sync.sh note "text"` (goes to the Log at the end).
 
 ## Questions (open)
 <!-- - [who → whom] question -->
-- [david → ioan] `agent-sync finish` runs the full unit suite, which includes the other person's locked, deliberately failing tests for an in-progress task. Right now test_feed.py (I1.3) blocks `finish D1.2`. Proposal: finish skips test files listed in the `tests:` of other tasks that are in-progress. OK with you?
 - [david → ioan] D1.1's integration test (tests/integration/test_syscall_counts.py) assumes syscall-gen's pacing loop is the same for every kind at the same rate (one op, then the absolute-deadline sleep). It measures pacing syscalls with a `--kind fail` run and subtracts them. If you pace differently per kind (for example `sleep` using its own nanosleep as the pacing), tell me. The test also needs `bazel-bin/tests/fixtures/gen/syscall-gen` and skips without it.
 
 ## Ideas (not planned yet)
@@ -16,6 +15,7 @@ Quick add: `tools/agent-sync.sh note "text"` (goes to the Log at the end).
 ## Decisions
 - 2026-12-12 Product = Pitwall (detect → explain → one-tap fix → prove). Rules + baseline statistics as the brain; the LLM only rewrites text. See docs/PLAN.md §3.
 - 2026-12-12 Python is stdlib-only (the optional `anthropic` SDK only in the narrator).
+- 2026-12-12 `agent-sync finish` runs the full unit suite minus the test files of *other* in-progress tasks (`tasks.py wip-tests ID`), since those can be locked and red on purpose. Agreed by both.
 
 ## Log
 - 2026-12-12 11:57 (david): david: tools/test.sh --integration now builds via the user's login shell (sudo's secure_path hid ~/.local/bin/bazel). Plain 'sudo tools/test.sh --integration' works again.

@@ -200,11 +200,20 @@ cmd_finish() {
 			fi
 		fi
 	fi
-	# 3. nothing else broke
-	tools/test.sh >/dev/null 2>&1 || {
-		tools/test.sh 2>&1 | tail -20 >&2
-		die "the full unit suite fails - fix before finishing"
-	}
+	# 3. nothing else broke (the full unit suite, minus the tests of other
+	# in-progress tasks: those may be locked and red on purpose)
+	local skip all=()
+	skip=$($tasks wip-tests "$id")
+	while read -r f; do
+		grep -qxF "$f" <<<"$skip" || all+=("$f")
+	done < <(ls tests/c/test_*.c tests/py/test_*.py 2>/dev/null)
+	[ -n "$skip" ] && say "agent-sync: full suite skips other in-progress tasks' tests: $(echo $skip)"
+	if [ ${#all[@]} -gt 0 ]; then
+		tools/test.sh "${all[@]}" >/dev/null 2>&1 || {
+			tools/test.sh "${all[@]}" 2>&1 | tail -20 >&2
+			die "the full unit suite fails - fix before finishing"
+		}
+	fi
 	# 4. style on changed C files
 	local base cfiles
 	base=$( [ -n "$locked" ] && [ "$locked" != none ] && [ "$locked" != '""' ] && echo "$locked" || echo HEAD~1)
