@@ -15,3 +15,12 @@ cc_test(
     srcs = ["test_harness.c"],
     deps = [":check"],
 )
+
+cc_test(
+    name = "test_stats",
+    srcs = ["test_stats.c"],
+    deps = [
+        ":check",
+        "//observer:stats",
+    ],
+)
