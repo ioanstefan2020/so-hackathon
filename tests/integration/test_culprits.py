@@ -11,6 +11,7 @@ watches the consumer only.
 
 import json
 import os
+import pwd
 import signal
 import subprocess
 import time
@@ -23,16 +24,33 @@ SCENARIO = ROOT / "tools" / "scenario.sh"
 CULPRIT_KEYS = {"pid": int, "comm": str, "cpu": int, "wait_ms": (int, float)}
 
 
+def as_sudo_user():
+    """Popen arguments that run a command as the user who called sudo.
+
+    scenario.sh runs `bazel build`: as root, bazel isn't on PATH (sudo's
+    secure_path) and would use root's cache. A login shell (bash -lc) finds
+    the user's bazel, as tools/test.sh does.
+    """
+    uid = int(os.environ.get("SUDO_UID") or 0)
+    if not uid:
+        return {}
+    pw = pwd.getpwuid(uid)
+    env = {"HOME": pw.pw_dir, "USER": pw.pw_name, "LOGNAME": pw.pw_name,
+           "PATH": "/usr/local/bin:/usr/bin:/bin"}
+    return {"user": uid, "group": pw.pw_gid, "extra_groups": [], "env": env}
+
+
 def run_scenario(name, observe_s, noise_at=2):
     """Start the scenario, observe its consumer for observe_s seconds.
 
     Returns (records, scenario info, noise info or None, noise start in ms).
     """
     duration = noise_at + observe_s + 3
-    sc = subprocess.Popen([str(SCENARIO), name, "--duration", str(duration),
+    sc = subprocess.Popen(["bash", "-lc", 'cd "$1" && shift && exec "$@"', "scenario", ROOT,
+                           SCENARIO, name, "--duration", str(duration),
                            "--noise-at", str(noise_at)],
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-                          start_new_session=True)
+                          start_new_session=True, **as_sudo_user())
     try:
         info = json.loads(sc.stdout.readline())
         obs = subprocess.Popen([str(OBSERVER), "-d", str(observe_s), str(info["consumer"])],

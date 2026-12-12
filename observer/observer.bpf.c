@@ -345,14 +345,8 @@ static __always_inline void emit_slow_wait(struct task_struct *p, __u64 wait,
 	e->cpu = bpf_get_smp_processor_id();
 	e->wait_ns = wait;
 	e->pad = 0;
-	if (best) {
-		e->culprit = best->tgid;
-		culprit_copy_comm(e->comm,
-				  h->s[best->slot & (CULPRIT_HIST - 1)].comm);
-	} else {
-		e->culprit = 0;
-		__builtin_memset(e->comm, 0, sizeof(e->comm));
-	}
+	e->culprit = best->tgid;
+	culprit_copy_comm(e->comm, h->s[best->slot & (CULPRIT_HIST - 1)].comm);
 	bpf_ringbuf_submit(e, 0);
 }
 
@@ -386,11 +380,11 @@ static __always_inline void charge_wait(struct task_struct *p,
 		culprit_copy_comm(v->comm,
 				  h->s[c[i].slot & (CULPRIT_HIST - 1)].comm);
 	}
+	/* contract C1: a slow_wait names its culprit, so none without one */
 	if (limit && we - ws > limit) {
 		best = culprit_biggest(c, n);
-		emit_slow_wait(p, we - ws, h,
-			       best >= 0 && best < CULPRIT_HIST ? &c[best]
-								: NULL);
+		if (best >= 0 && best < CULPRIT_HIST)
+			emit_slow_wait(p, we - ws, h, &c[best]);
 	}
 }
 
