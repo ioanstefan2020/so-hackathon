@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from dataclasses import dataclass
@@ -27,6 +28,14 @@ class FileSummary:
     avg_cpu_percent: float | None
     avg_runnable_delay_ms: float | None
     avg_msg_p99_us: float | None
+
+
+def _is_finite_num(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
+
+
+def _is_nonneg_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool) and val >= 0
 
 
 def _avg_opt(values: list[float]) -> float | None:
@@ -63,26 +72,30 @@ def summarize_file(path: Path) -> FileSummary:
             if interval_ms < PARTIAL_INTERVAL_MS:
                 continue
             hist = obj.get("syscall_duration_histogram")
-            if not isinstance(hist, list) or len(hist) != 5:
+            if not isinstance(hist, list) or len(hist) != 5 or not all(_is_nonneg_int(b) for b in hist):
+                continue
+            sc_count = obj.get("syscall_count")
+            sc_errors = obj.get("syscall_errors")
+            if not _is_nonneg_int(sc_count) or not _is_nonneg_int(sc_errors):
                 continue
 
             samples += 1
             total_ms += interval_ms
-            total_calls += int(obj.get("syscall_count", 0))
-            total_errs += int(obj.get("syscall_errors", 0))
+            total_calls += sc_count
+            total_errs += sc_errors
             for i in range(5):
-                hist_sums[i] += int(hist[i])
+                hist_sums[i] += hist[i]
 
             cpu = obj.get("cpu_percent")
-            if isinstance(cpu, (int, float)) and not isinstance(cpu, bool):
+            if _is_finite_num(cpu):
                 cpu_vals.append(float(cpu))
             delay = obj.get("runnable_delay_ms")
-            if isinstance(delay, (int, float)) and not isinstance(delay, bool):
+            if _is_finite_num(delay):
                 delay_vals.append(float(delay))
             msg = obj.get("msg")
             if isinstance(msg, dict):
                 p99 = msg.get("p99_us")
-                if isinstance(p99, (int, float)) and not isinstance(p99, bool):
+                if _is_finite_num(p99):
                     p99_vals.append(float(p99))
 
     if samples == 0 or total_ms <= 0:
@@ -210,6 +223,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Summarize results/*.json into markdown tables")
     parser.add_argument("files", nargs="+", type=Path, help="observer JSONL result files")
     args = parser.parse_args(argv)
+    missing = [p for p in args.files if not p.is_file()]
+    if missing:
+        for p in missing:
+            print(f"error: file not found: {p}", file=sys.stderr)
+        return 2
     summaries = [summarize_file(p) for p in sorted(args.files)]
     sys.stdout.write(render_markdown(summaries))
     return 0

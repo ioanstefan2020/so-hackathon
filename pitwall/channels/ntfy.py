@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import secrets
+import socket
 import threading
 import urllib.error
 import urllib.request
@@ -98,8 +100,13 @@ def _header_safe(value: str) -> str:
     return translated.encode("latin-1", errors="replace").decode("latin-1")
 
 
+_TOPIC_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
 def _format_actions(actions: Any, reply_url: str, finding_id: str) -> str:
-    if not isinstance(actions, list) or not finding_id:
+    clean_fid = finding_id.replace(",", "").replace(";", "").replace("\r", "").replace("\n", "").strip()
+    clean_url = reply_url.replace(",", "").replace(";", "").replace("\r", "").replace("\n", "").strip()
+    if not isinstance(actions, list) or not clean_fid or not clean_url:
         return ""
     parts: list[str] = []
     for item in actions[:3]:
@@ -110,7 +117,7 @@ def _format_actions(actions: Any, reply_url: str, finding_id: str) -> str:
         if not label or not act:
             continue
         parts.append(
-            f"http, {label}, {reply_url}, method=POST, body={act}:{finding_id}"
+            f"http, {label}, {clean_url}, method=POST, body={act}:{clean_fid}"
         )
     return "; ".join(parts)
 
@@ -125,8 +132,8 @@ class NtfyChannel:
         server: str = DEFAULT_SERVER,
         timeout: float = DEFAULT_TIMEOUT_S,
     ) -> None:
-        if not topic or "/" in topic:
-            raise ValueError("ntfy topic must be a non-empty single path segment")
+        if not topic or not _TOPIC_RE.fullmatch(topic):
+            raise ValueError("ntfy topic must be a non-empty single path segment ([A-Za-z0-9._-]+)")
         self.topic = topic
         self.server = server.rstrip("/")
         self.timeout = timeout
@@ -211,8 +218,18 @@ class NtfyChannel:
             return
 
         with resp:
+            raw = getattr(getattr(resp, "fp", None), "raw", None)
+            sock = getattr(raw, "_sock", None)
+            if sock is not None:
+                sock.settimeout(min(float(self.timeout), 1.0))
             try:
-                for raw_line in resp:
+                while not (stop_event is not None and stop_event.is_set()):
+                    try:
+                        raw_line = resp.readline()
+                    except (TimeoutError, socket.timeout):
+                        continue
+                    if not raw_line:
+                        break
                     if stop_event is not None and stop_event.is_set():
                         break
                     line = raw_line.decode("utf-8", errors="replace").strip()
@@ -233,5 +250,5 @@ class NtfyChannel:
                     finding_id = finding_id.strip()
                     if action and finding_id:
                         yield (action, finding_id)
-            except (OSError, TimeoutError, ValueError) as exc:
+            except (OSError, ValueError) as exc:
                 logger.warning("ntfy reply stream ended: %s", exc)

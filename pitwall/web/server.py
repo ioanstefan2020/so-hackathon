@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.server
 import json
 import logging
+import math
 import socketserver
 import threading
 from collections import deque
@@ -50,10 +51,13 @@ class StatusStore:
         self, ts_ms: int, value_ms: float, *, metric_label: str | None = None
     ) -> None:
         """Append one latency sample and trim points older than 2 minutes."""
+        val = float(value_ms)
+        if not math.isfinite(val):
+            return
         with self._cond:
             if metric_label:
                 self._metric_label = metric_label
-            self._latency.append({"ts_ms": int(ts_ms), "value_ms": float(value_ms)})
+            self._latency.append({"ts_ms": int(ts_ms), "value_ms": val})
             cutoff = int(ts_ms) - LATENCY_WINDOW_MS
             while self._latency and self._latency[0]["ts_ms"] < cutoff:
                 self._latency.popleft()
@@ -62,13 +66,17 @@ class StatusStore:
     def set_message(self, msg: dict[str, Any], *, why: str = "") -> None:
         """Update the active C3 message and derive the headline status."""
         severity = str(msg.get("severity") or "warn").lower()
+        title = str(msg.get("title") or "")
         with self._cond:
             self._message = dict(msg)
-            if why:
-                self._why = why
+            self._why = why
             if severity == "info":
-                self._status = "fixed"
-                self._status_label = "Fixed"
+                if title.lower().startswith("fixed"):
+                    self._status = "fixed"
+                    self._status_label = "Fixed"
+                else:
+                    self._status = "all_clear"
+                    self._status_label = "All clear"
             else:
                 self._status = "slowing_down"
                 self._status_label = "Slowing down"
@@ -95,6 +103,37 @@ class StatusStore:
             self._message = None
             self._why = ""
             self._bump()
+
+    def try_accept_action(self, action: str, finding_id: str) -> tuple[bool, str]:
+        """Atomically validate and transition state for a UI action."""
+        with self._cond:
+            if self._message is None:
+                return (False, "stale finding_id")
+            current_id = str(self._message.get("finding_id") or "")
+            if not current_id or finding_id != current_id:
+                return (False, "stale finding_id")
+            if action == "apply" and self._status == "fixing":
+                return (False, "fix already in progress")
+            actions = self._message.get("actions")
+            if isinstance(actions, list):
+                allowed = {
+                    str(item.get("action") or "")
+                    for item in actions
+                    if isinstance(item, dict)
+                }
+                if action not in allowed:
+                    return (False, "action not available")
+            if action == "apply":
+                self._status = "fixing"
+                self._status_label = "Fixing…"
+                self._bump()
+            elif action == "snooze":
+                self._status = "all_clear"
+                self._status_label = "All clear"
+                self._message = None
+                self._why = ""
+                self._bump()
+            return (True, "")
 
     def current_finding_id(self) -> str | None:
         with self._lock:
@@ -205,6 +244,7 @@ class StatusServer:
                     return
 
                 if path == "/events":
+                    self.close_connection = True
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                     self.send_header("Cache-Control", "no-cache")
@@ -269,15 +309,10 @@ class StatusServer:
                     self._send_json(400, {"error": "missing finding_id"})
                     return
 
-                current_id = server_ref.store.current_finding_id()
-                if current_id is None or finding_id != current_id:
-                    self._send_json(409, {"error": "stale finding_id"})
+                accepted, err_reason = server_ref.store.try_accept_action(action, finding_id)
+                if not accepted:
+                    self._send_json(409, {"error": err_reason})
                     return
-
-                if action == "apply":
-                    server_ref.store.set_fixing()
-                elif action == "snooze":
-                    server_ref.store.clear()
 
                 if server_ref.on_action is not None:
                     try:

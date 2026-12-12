@@ -17,8 +17,13 @@ log = logging.getLogger("pitwall.narrator.claude")
 DEFAULT_MODEL = "claude-opus-5-5"
 BANNED_JARGON = ("syscall", "futex", "runnable", "tgid", "ebpf", "histogram", "sched", "page fault")
 
-_NUM_RE = re.compile(r"(?<![a-zA-Z_])\d+(?:,\d{3})*(?:\.\d+)?(?![a-zA-Z_])")
+_NUM_RE = re.compile(r"(?<![A-Za-z0-9_])\d+(?:,\d{3})*(?:\.\d+)?")
 _IDENT_RE = re.compile(r"`([^`]+)`|\*\*([^*]+)\*\*|\b([a-zA-Z0-9]+[-_][a-zA-Z0-9_-]+)\b")
+_CAPS_RE = re.compile(r"\b[A-Z]{4,}\b")
+_ALLOWED_CAPS = frozenset({
+    "AAPL", "MSFT", "NVDA", "GOOG", "AMZN", "META", "TSLA",
+    "EBPF", "JSON", "HTTP", "HTML", "UNIX", "FIFO", "WARN", "INFO",
+})
 
 
 def _as_dict(finding: Finding | dict[str, Any]) -> dict[str, Any]:
@@ -77,7 +82,8 @@ def _allowed_numbers(d: dict[str, Any], template_msg: dict[str, Any]) -> set[flo
     # Include rounded/formatted forms of raw numbers so e.g. 0.0412 -> 0.04 or 1263.4 -> 1263 passes.
     extras: set[float] = set()
     for n in list(allowed):
-        extras.add(float(round(n)))
+        if abs(n) >= 0.5 or n == 0.0:
+            extras.add(float(round(n)))
         extras.add(round(n, 1))
         extras.add(round(n, 2))
     imp = d.get("impact")
@@ -159,6 +165,10 @@ def _passes_safety_net(
     for m in _IDENT_RE.finditer(combined):
         tok = next((g for g in m.groups() if g), "")
         if tok and tok.lower() not in allowed_ids:
+            return False
+
+    for cap in _CAPS_RE.findall(combined):
+        if cap not in _ALLOWED_CAPS and cap.lower() not in allowed_ids:
             return False
 
     return True

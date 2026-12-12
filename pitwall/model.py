@@ -95,7 +95,7 @@ class Event:
             timestamp=int(d["timestamp"]),
             ts_ms=int(d["ts_ms"]),
             event=str(d["event"]),
-            pid=int(d["pid"]) if "pid" in d else None,
+            pid=int(d["pid"]) if d.get("pid") is not None else 0,
             raw=dict(d),
         )
 

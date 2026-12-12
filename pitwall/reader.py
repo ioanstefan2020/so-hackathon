@@ -45,6 +45,11 @@ def iter_records(
             log.debug("skipping invalid JSON line: %s", exc)
             continue
 
+        if not isinstance(obj, dict):
+            st.skipped += 1
+            log.debug("skipping non-object JSON line")
+            continue
+
         if validate:
             errs = validate_observer_line(obj)
             if errs:
@@ -52,11 +57,19 @@ def iter_records(
                 log.debug("skipping invalid C1 record: %s", "; ".join(errs))
                 continue
 
+        try:
+            rec: Sample | Event
+            if obj.get("event") == "sample":
+                rec = Sample.from_dict(obj)
+            else:
+                rec = Event.from_dict(obj)
+        except (KeyError, TypeError, ValueError) as exc:
+            st.skipped += 1
+            log.debug("skipping malformed C1 record: %s", exc)
+            continue
+
         st.valid += 1
-        if obj.get("event") == "sample":
-            yield Sample.from_dict(obj)
-        else:
-            yield Event.from_dict(obj)
+        yield rec
 
 
 def read_file(
@@ -66,7 +79,7 @@ def read_file(
     validate: bool = True,
 ) -> Iterator[Sample | Event]:
     """Stream C1 records from a JSONL file path."""
-    with Path(path).open("r", encoding="utf-8") as fh:
+    with Path(path).open("r", encoding="utf-8", errors="replace") as fh:
         yield from iter_records(fh, stats=stats, validate=validate)
 
 

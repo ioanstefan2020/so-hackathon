@@ -20,9 +20,9 @@ def _calm_sample(rng: random.Random, sec: int, *, rss_bytes: int = 16_777_216) -
     recv_cnt = 1000 + rng.randint(-15, 15)
     clk_cnt = 2000 + rng.randint(-30, 30)
     write_cnt = 2000 + rng.randint(-30, 30)
-    b0 = recv_cnt + clk_cnt + write_cnt - 40
     b1 = 34 + rng.randint(0, 6)
     b2 = rng.randint(2, 6)
+    b0 = max(1, recv_cnt + clk_cnt + write_cnt - b1 - b2)
     hist = [b0, b1, b2, 0, 0]
     total = sum(hist)
     delay = round(0.35 + rng.uniform(-0.1, 0.25), 2)
@@ -30,6 +30,7 @@ def _calm_sample(rng: random.Random, sec: int, *, rss_bytes: int = 16_777_216) -
     invol = rng.randint(2, 7)
     p50 = 18 + rng.randint(-2, 3)
     p99 = 40 + rng.randint(-5, 10)
+    minor_pf = rng.randint(0, 1)
     return {
         "v": 1,
         "timestamp": ts,
@@ -78,8 +79,8 @@ def _calm_sample(rng: random.Random, sec: int, *, rss_bytes: int = 16_777_216) -
         "off_cpu_blocked_ms": round(880.0 - delay, 2),
         "off_cpu_runnable_ms": delay,
         "cpu_migrations": rng.randint(0, 1),
-        "page_faults": rng.randint(0, 1),
-        "minor_page_faults": rng.randint(0, 1),
+        "page_faults": minor_pf,
+        "minor_page_faults": minor_pf,
         "major_page_faults": 0,
         "rss_bytes": rss_bytes,
         "wait_culprits": [],
@@ -128,11 +129,12 @@ def _gen_noisy_neighbor(rng: random.Random) -> list[dict[str, Any]]:
             }
             if sec % 5 == 0:
                 ts = BASE_TS + sec
+                sw_ts_ms = ts * 1000 - 250
                 rows.append(
                     {
                         "v": 1,
-                        "timestamp": ts,
-                        "ts_ms": ts * 1000 + 250,
+                        "timestamp": sw_ts_ms // 1000,
+                        "ts_ms": sw_ts_ms,
                         "event": "slow_wait",
                         "pid": TARGET_PID,
                         "tid": TARGET_PID,
@@ -168,7 +170,9 @@ def _gen_syscall_storm(rng: random.Random) -> list[dict[str, Any]]:
                 },
                 *row["syscalls_top"][:1],
             ]
-            row["msg"]["p99_us"] = 850 + rng.randint(-50, 90)
+            p99 = 850 + rng.randint(-50, 90)
+            row["msg"]["p99_us"] = p99
+            row["msg"]["max_us"] = p99 + rng.randint(120, 400)
         rows.append(row)
     return rows
 
