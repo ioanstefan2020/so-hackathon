@@ -190,14 +190,28 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 - **Limits:** a real lasting change in normal (a bigger load that stays) keeps scoring high, because anomalous values aren't learned: restart with a fresh baseline (or delete the file). Not wired into `pitwall/cli.py` yet: the engine still defaults to `NullBaseline` (one line in the CLI owner's file, see NOTES.md).
 - **Tests:** `tools/test.sh tests/py/test_baseline.py` (no root): the 8 card cases, derived rates, file save/load, and with the real engine: calm fixture → no findings; syscall-storm fixture → `syscall_storm` fires and the storm isn't learned.
 
-## detectors (D3.2, I3.2): 🚧 (I3.2 done: `syscall_storm`, `fsync_per_message`; D3.2 core detectors pending)
+## detectors (D3.2, I3.2): ✅
+- **What:** Eight pure detector modules in `pitwall/detectors/` (`discover()` auto-registers all non-`_` files). Each checks `baseline.ready(pid)` and requires 3 consecutive samples (`window.last(3)`) scoring `>= ctx.threshold` (default `3.0`) before emitting a C2 `Finding` (`severity="warn"`) with measured `value` + `baseline` evidence.
+- **Run / API:** Auto-discovered by `Engine()` (`pitwall.detectors.discover()`). To run standalone: `detect(window, baseline, ctx) -> list[Finding]`.
+- **Input:** `PidWindow` (C1 `Sample`s), `Baseline` (`RobustBaseline`), `EngineContext` (`threshold`, optional `ncpus` override).
 
-| kind | fires when | fix | owner |
-|---|---|---|---|
-| `syscall_storm` | 3 samples with `syscalls_per_s` > 5× baseline (`syscalls_per_s` or `syscall_count`) and > 20,000/s, >50% `<10µs`, top syscall in `write`/`read`/`sendto`/`recvfrom` | `advice_only`: batch small writes (`writev` / larger buffers) | ioan |
-| `fsync_per_message` | 3 samples with `fsync`/`fdatasync` in `syscalls_top` at count ≥ 0.5× `msg.count` (or ≥ 200/s) and total time > 30% of interval | `advice_only`: group commit (`fsync` every N messages or 5 ms) | ioan |
+  | kind | fires when | fix | owner |
+  |---|---|---|---|
+  | `cpu_contention` | `runnable_delay_ms` high for 3 samples **and** `wait_culprits` non-empty; sums `wait_ms` over 3 samples: dominant external culprit (≥ 50%, confidence 0.9 if ≥ 80% else 0.8) → `pin_cpu` victim to highest CPU not in culprit's `avoid_cpus` (fallback `renice` +10 if all CPUs contended), with `renice`/`cap_cpu` alternatives; culprit `pid == target` → `advice_only` ("self-contention"); no dominant culprit → `advice_only` (confidence 0.6) | `pin_cpu` (or `renice` / `advice_only`) | david |
+  | `page_fault_storm` | `minor_page_faults_per_s` or `major_page_faults_per_s` high **and** `msg.p99_us` high (or no `msg` at all → confidence 0.6); suppressed during the first 10 s of a non-full window (`ts_ms` span < 10,000 ms) so warm-up faults don't alert | `advice_only`: prefault / `mlockall` / reuse buffers | david |
+  | `migration_jitter` | `cpu_migrations_per_s` high **and** (`msg.p99_us` or `runnable_delay_ms` high) | `pin_cpu` with `params={"cpu": "current"}` | david |
+  | `lock_contention` | top syscall by `total_us` is `futex` for 3 samples **and** `voluntary_switches_per_s` high | `advice_only`: shrink critical sections / shard locks | david |
+  | `blocked_io` | `off_cpu_blocked_ms` high **and** top syscall by `total_us` in `fsync`/`fdatasync`/`read`/`pread64`/`readv`/`preadv`; stays quiet when `fsync_per_message` fires | `advice_only`: async I/O / buffering / dedicated thread | david |
+  | `latency_regression` | `msg.p99_us` high for 3 samples **and** none of the kernel cause metrics high; evidence = `msg.p99_us` + top 3 metrics by `|score|` (confidence 0.6) | `advice_only`: inspect app logic / network / upstream | david |
+  | `syscall_storm` | 3 samples with `syscalls_per_s` > 5× baseline (`syscalls_per_s` or `syscall_count`) and > 20,000/s, >50% `<10µs`, top syscall in `write`/`read`/`sendto`/`recvfrom` | `advice_only`: batch small writes (`writev` / larger buffers) | ioan |
+  | `fsync_per_message` | 3 samples with `fsync`/`fdatasync` in `syscalls_top` at count ≥ 0.5× `msg.count` (or ≥ 200/s) and total time > 30% of interval | `advice_only`: group commit (`fsync` every N messages or 5 ms) | ioan |
 
-- **Tests:** `tools/test.sh tests/py/test_detectors_simple.py` (no root).
+- **Output:** Real C2 finding from `noisy-neighbor.jsonl` (`Engine` with `RobustBaseline`):
+  ```json
+  {"v": 1, "id": "cpu_contention:4242:1765300042000", "kind": "cpu_contention", "severity": "warn", "ts_ms": 1765300042000, "pid": 4242, "comm": "pid-4242", "summary": "runnable 308.6 ms/s; CPU 3 held by backup-job", "evidence": [{"metric": "runnable_delay_ms", "value": 308.64, "baseline": 0.45, "unit": "ms"}, {"metric": "msg.p99_us", "value": 2964.0, "baseline": 40.5, "unit": "us"}], "fix": {"action": "pin_cpu", "target_pid": 4242, "params": {"cpu": 23, "avoid_cpus": [3], "alternatives": [{"action": "renice", "target_pid": 4411, "params": {"nice": 10}}, {"action": "cap_cpu", "target_pid": 4411, "params": {}}]}, "reversible": true, "description": "move pid 4242 to idle CPU 23"}, "confidence": 0.9, "culprit": {"pid": 4411, "comm": "backup-job"}}
+  ```
+- **Limits:** `cpu_contention` stays quiet when `wait_culprits` is empty (so scheduler-less/migration-only stalls don't misattribute). `page_fault_storm` and `latency_regression` emit at confidence 0.6 when `msg` is absent / no kernel bottleneck explains `msg.p99_us`.
+- **Tests:** `tools/test.sh tests/py/test_detectors_core.py tests/py/test_detectors_simple.py` (no root).
 
 ## impact (D3.3): ✅
 - **What:** `pitwall/impact.py` fills a finding's `impact` (contract C2): how much delay the slowdown adds, how often prices were stale, and what that costs per hour, with a sentence (`assumption`) that states the formula and the numbers used. Pure: no clock, no network.

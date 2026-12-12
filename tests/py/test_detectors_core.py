@@ -103,8 +103,8 @@ def run_fixture(
     )
 
 
-def _calm_copy() -> list[dict[str, Any]]:
-    return copy.deepcopy(load_dicts("calm.jsonl"))
+def _calm_copy(limit: int = 70) -> list[dict[str, Any]]:
+    return copy.deepcopy(load_dicts("calm.jsonl")[:limit])
 
 
 class CoreDetectorsTest(unittest.TestCase):
