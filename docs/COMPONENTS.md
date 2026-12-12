@@ -38,7 +38,16 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 - **Limits:** Maximum 16 PIDs; PIDs and `-- CMD` cannot be combined; not yet wired into `observer/main.c` (D1.2).
 - **Tests:** `tools/test.sh tests/c/test_cli.c` (no root).
 
-## syscall-gen (I1.1): ⬜
+## syscall-gen (I1.1): ✅
+- **What:** C workload generator (`tests/fixtures/gen/syscall-gen.c`, Bazel `//tests/fixtures/gen:syscall-gen`) producing an exact, paced amount of one kind of kernel activity (`getpid`, `fail`, `sleep`, `spin`, `hop`, `touch`, `write-small`, `fsync`).
+- **Run:** `bazel build //tests/fixtures/gen:syscall-gen && bazel-bin/tests/fixtures/gen/syscall-gen --kind K [--rate N] [--duration SEC] [--pin CPU] [--comm NAME] [--sleep-us N] [--cpus A,B] [--threads N]`
+- **Input:** CLI flags (`--kind` required; `--rate` default 1000; `--duration` default 5, 0 = until signal; `--pin` CPU; `--comm` process/thread name; `--sleep-us` default 1000; `--cpus A,B` default `0,1`; `--threads` 1..64).
+- **Output:** One JSON line to stdout on exit (including on SIGINT/SIGTERM, exit code 0):
+  ```json
+  {"kind":"getpid","ops":2000,"seconds":2.000,"pid":12345}
+  ```
+- **Limits:** Every non-spin kind uses the identical loop: one op followed by absolute-deadline `clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)`; `touch` uses `MADV_NOHUGEPAGE` on 1 MiB anonymous mappings so each page touch triggers a 4 KiB minor fault; `fsync` writes 64 bytes + `fsync` to an unlinked temp file.
+- **Tests:** `tools/test.sh tests/py/test_syscall_gen.py` (no root; uses `strace` if available).
 
 ## feed producers (I1.3): ⬜
 
