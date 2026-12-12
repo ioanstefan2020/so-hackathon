@@ -1,0 +1,45 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+
+cc_library(
+    name = "common",
+    srcs = ["common.c"],
+    hdrs = [
+        "common.h",
+        "wire.h",
+    ],
+    copts = [
+        "-Wall",
+        "-Wextra",
+    ],
+)
+
+cc_binary(
+    name = "feed-net-producer",
+    srcs = ["net_producer.c"],
+    copts = [
+        "-Wall",
+        "-Wextra",
+    ],
+    deps = [":common"],
+)
+
+cc_binary(
+    name = "feed-unix-producer",
+    srcs = ["unix_producer.c"],
+    copts = [
+        "-Wall",
+        "-Wextra",
+    ],
+    deps = [":common"],
+)
+
+cc_binary(
+    name = "feed-shm-producer",
+    srcs = ["shm_producer.c"],
+    copts = [
+        "-Wall",
+        "-Wextra",
+    ],
+    linkopts = ["-pthread"],
+    deps = [":common"],
+)

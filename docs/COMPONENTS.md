@@ -74,7 +74,16 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 - **Limits:** Every non-spin kind uses the identical loop: one op followed by absolute-deadline `clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)`; `touch` uses `MADV_NOHUGEPAGE` on 1 MiB anonymous mappings so each page touch triggers a 4 KiB minor fault; `fsync` writes 64 bytes + `fsync` to an unlinked temp file.
 - **Tests:** `tools/test.sh tests/py/test_syscall_gen.py` (no root; uses `strace` if available).
 
-## feed producers (I1.3): ⬜
+## feed producers (I1.3): ✅
+- **What:** Paced market-data producers (`//feed:feed-net-producer`, `//feed:feed-unix-producer`, `//feed:feed-shm-producer`) replaying `SYMBOL PRICE` update files at a steady rate using the exact wire formats of `market-data/{net-sock,unix-sock,shm}` (unmodified consumers work directly against them).
+- **Run:** `bazel build //feed/... && bazel-bin/feed/feed-<ipc>-producer [--rate N] [--duration SEC] [--file PATH] [--loop]`
+- **Input:** `--rate` (default 1000/s), `--duration` (default 30s), `--file` or `$FEED_DATA` (e.g. `market-data/updates__10k.txt`), `--loop` (wrap at EOF). Stamps `CLOCK_MONOTONIC` right before each send.
+- **Output:** One JSON line on stdout at exit:
+  ```json
+  {"sent":4000,"seconds":2.000,"rate":2000.00}
+  ```
+- **Limits:** `net` binds `127.0.0.1:12026`, `unix` binds `/tmp/producer_consumer.sock`, `shm` uses `/shm-object-name` (`BUFFER_LIMIT=100`); one consumer connection per run; wire struct layouts are guarded by `_Static_assert` in `feed/wire.h` instead of including `market-data/` headers (since `market-data/BUILD.bazel` does not export headers).
+- **Tests:** `tools/test.sh tests/py/test_feed.py` (no root).
 
 ## contracts & fixtures (I1.4): ✅
 - **What:** Stdlib-only validators for contracts C1–C4 (`pitwall/contracts.py`) and a deterministic generator (`tests/fixtures/make_samples.py`) producing realistic C1 observer JSONL streams in `tests/fixtures/samples/`.

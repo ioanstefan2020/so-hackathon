@@ -60,6 +60,8 @@ class FeedProducersTest(unittest.TestCase):
             env=env,
         )
         cons = None
+        cons_out_f = tempfile.TemporaryFile(mode="w+")
+        cons_err_f = tempfile.TemporaryFile(mode="w+")
         try:
             if ipc == "unix":
                 _wait_path(Path("/tmp/producer_consumer.sock"))
@@ -70,12 +72,16 @@ class FeedProducersTest(unittest.TestCase):
             self.assertIsNone(prod.poll(), f"{ipc} producer exited early")
             cons = subprocess.Popen(
                 [str(self.CONSUMERS[ipc])],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stdout=cons_out_f,
+                stderr=cons_err_f,
                 text=True,
             )
             prod_out, prod_err = prod.communicate(timeout=15)
-            cons_out, cons_err = cons.communicate(timeout=15)
+            cons.wait(timeout=15)
+            cons_out_f.seek(0)
+            cons_err_f.seek(0)
+            cons_out = cons_out_f.read()
+            cons_err = cons_err_f.read()
         except Exception:
             if cons is not None and cons.poll() is None:
                 cons.kill()
@@ -84,6 +90,13 @@ class FeedProducersTest(unittest.TestCase):
                 prod.kill()
                 prod.wait()
             raise
+        finally:
+            cons_out_f.close()
+            cons_err_f.close()
+            if prod.stdout:
+                prod.stdout.close()
+            if prod.stderr:
+                prod.stderr.close()
 
         self.assertEqual(prod.returncode, 0, f"{ipc} prod failed: {prod_err}")
         self.assertEqual(cons.returncode, 0, f"{ipc} cons failed: {cons_err}")
