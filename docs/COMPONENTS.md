@@ -100,7 +100,17 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 - **Limits:** `validate_observer_line` validates structure and types per C1 without checking temporal ordering across lines.
 - **Tests:** `tools/test.sh tests/py/test_contracts.py tests/py/test_fixture_files.py` (no root).
 
-## scenarios (I2.1): ⬜
+## scenarios (I2.1): ✅
+- **What:** Scenario runner (`tools/scenario.sh`) starting a paced feed producer + unmodified `market-data` consumer pinned to the same CPU, plus an optional `syscall-gen` noise maker (`noisy-neighbor`, `io-storm`, `mem-pressure`) after `--noise-at` seconds, with full process cleanup on exit or SIGINT/SIGTERM.
+- **Run:** `tools/scenario.sh <calm|noisy-neighbor|io-storm|mem-pressure> [--duration SEC] [--cpu N] [--ipc net|unix|shm] [--noise-at SEC] [--rate N]`
+- **Input:** Defaults: `--duration 30`, `--cpu` = last online CPU, `--ipc net`, `--noise-at 15`, `--rate 1000`.
+- **Output:** Line-buffered JSON on stdout (first immediately, second when noise starts):
+  ```json
+  {"scenario":"noisy-neighbor","consumer":410296,"producer":410273,"noise":null,"cpu":15}
+  {"event":"noise_started","noise":410356,"comm":"backup-job","cpu":15}
+  ```
+- **Limits:** Single active scenario per host for `net` (127.0.0.1:12026), `unix` (`/tmp/producer_consumer.sock`), or `shm` (`/shm-object-name`).
+- **Tests:** `tools/test.sh tests/py/test_scenario.py` (no root).
 
 ## results & report tables (I2.2): ⬜
 

@@ -71,7 +71,8 @@ class ScenarioKitTest(unittest.TestCase):
             assert proc.stdout is not None
             t0 = time.monotonic()
             line1 = proc.stdout.readline()
-            self.assertTrue(line1, f"no first line: {proc.stderr.read() if proc.stderr else ''}")
+            if not line1:
+                self.fail(f"no first line: {proc.stderr.read() if proc.stderr else ''}")
             first = json.loads(line1)
             self.assertEqual(first["scenario"], "noisy-neighbor")
             cpu = first["cpu"]
