@@ -7,7 +7,7 @@ import logging
 import os
 import re
 import secrets
-import socket
+import select
 import threading
 import urllib.error
 import urllib.request
@@ -221,13 +221,17 @@ class NtfyChannel:
             raw = getattr(getattr(resp, "fp", None), "raw", None)
             sock = getattr(raw, "_sock", None)
             if sock is not None:
-                sock.settimeout(min(float(self.timeout), 1.0))
+                sock.settimeout(None)
             try:
                 while not (stop_event is not None and stop_event.is_set()):
-                    try:
-                        raw_line = resp.readline()
-                    except (TimeoutError, socket.timeout):
-                        continue
+                    if sock is not None:
+                        peek_fn = getattr(resp.fp, "peek", None)
+                        has_buf = bool(peek_fn(1)) if callable(peek_fn) else False
+                        if not has_buf:
+                            ready, _, _ = select.select([sock], [], [], 0.5)
+                            if not ready:
+                                continue
+                    raw_line = resp.readline()
                     if not raw_line:
                         break
                     if stop_event is not None and stop_event.is_set():
@@ -250,5 +254,5 @@ class NtfyChannel:
                     finding_id = finding_id.strip()
                     if action and finding_id:
                         yield (action, finding_id)
-            except (OSError, ValueError) as exc:
+            except (OSError, TimeoutError, ValueError) as exc:
                 logger.warning("ntfy reply stream ended: %s", exc)

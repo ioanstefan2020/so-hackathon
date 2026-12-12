@@ -82,10 +82,9 @@ def _allowed_numbers(d: dict[str, Any], template_msg: dict[str, Any]) -> set[flo
     # Include rounded/formatted forms of raw numbers so e.g. 0.0412 -> 0.04 or 1263.4 -> 1263 passes.
     extras: set[float] = set()
     for n in list(allowed):
-        if abs(n) >= 0.5 or n == 0.0:
-            extras.add(float(round(n)))
-        extras.add(round(n, 1))
-        extras.add(round(n, 2))
+        for rounded in (float(round(n)), round(n, 1), round(n, 2)):
+            if rounded != 0.0 or n == 0.0:
+                extras.add(rounded)
     imp = d.get("impact")
     if isinstance(imp, dict):
         if isinstance(imp.get("delay_ms_per_s"), (int, float)):
