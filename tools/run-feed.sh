@@ -60,8 +60,13 @@ trap cleanup EXIT
 [ "$ipc" = shm ] && rm -f /dev/shm/shm-object-name
 [ "$ipc" = unix ] && rm -f /tmp/producer_consumer.sock
 
+as_user=()
+if [ -n "${SUDO_USER:-}" ]; then
+	as_user=(sudo -u "$SUDO_USER")
+fi
+
 if [ "$role" = consumer ]; then
-	"$producer_bin" --rate "$rate" --duration "$duration" --file "$data_file" --loop >/dev/null 2>&1 &
+	"${as_user[@]}" "$producer_bin" --rate "$rate" --duration "$duration" --file "$data_file" --loop >/dev/null 2>&1 &
 	producer_pid=$!
 
 	if [ "$ipc" = unix ]; then
@@ -102,7 +107,7 @@ else
 			sleep 0.05
 		done
 	fi
-	"$consumer_bin" >/dev/null
+	"${as_user[@]}" "$consumer_bin" >/dev/null
 	wait "$obs_pid" || true
 fi
 
