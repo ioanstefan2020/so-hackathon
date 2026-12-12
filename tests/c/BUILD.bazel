@@ -69,3 +69,13 @@ cc_test(
         "//observer:stats",
     ],
 )
+
+cc_test(
+    name = "test_latency_math",
+    srcs = ["test_latency_math.c"],
+    deps = [
+        ":check",
+        "//observer:cli",
+        "//observer:stats",
+    ],
+)
