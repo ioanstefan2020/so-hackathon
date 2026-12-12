@@ -163,6 +163,7 @@ def _build_parser() -> argparse.ArgumentParser:
     demo.add_argument("--audience", choices=("trader", "ops", "dev"), default="trader")
     demo.add_argument("--duration", type=int, default=DEFAULT_DURATION_S, metavar="SEC")
     demo.add_argument("--noise-at", type=int, default=DEFAULT_NOISE_AT_S, metavar="SEC")
+    demo.add_argument("--noise-threads", type=int, default=1, metavar="N")
     demo.add_argument("--interval-ms", type=int, default=DEFAULT_INTERVAL_MS, metavar="MS")
     demo.add_argument("--cpu", type=int, default=None)
     demo.add_argument("--ipc", choices=("net", "unix", "shm"), default="net")
@@ -344,7 +345,7 @@ def _cmd_fix(args: argparse.Namespace) -> int:
 
 
 def _cmd_demo(args: argparse.Namespace) -> int:
-    if args.duration <= 0 or args.noise_at < 0 or args.interval_ms < 10:
+    if args.duration <= 0 or args.noise_at < 0 or args.noise_threads < 1 or args.interval_ms < 10:
         print("error: invalid demo timing arguments", file=sys.stderr)
         return 1
     if not math.isfinite(args.pace) or args.pace < 0 or not math.isfinite(args.auto_delay) or args.auto_delay < 0:
@@ -380,6 +381,7 @@ def _cmd_demo(args: argparse.Namespace) -> int:
         audience=args.audience,
         duration_s=args.duration,
         noise_at_s=args.noise_at,
+        noise_threads=args.noise_threads,
         interval_ms=args.interval_ms,
         cpu=args.cpu,
         ipc=args.ipc,

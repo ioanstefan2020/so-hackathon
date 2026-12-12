@@ -461,7 +461,7 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 - **Run:**
   - `tools/demo.sh --dry-run` (prints timeline, exits 0)
   - `tools/demo.sh --fixtures --auto` (replays `tests/fixtures/samples/noisy-neighbor.jsonl` through Engine, Narrator, StatusServer, and Verifier with dry-run fixer, no root)
-  - `sudo tools/demo.sh [--auto] [--push [TOPIC]] [--no-push] [--web PORT] [--audience trader|ops|dev]` (live stage demo: builds Bazel targets, runs `scenario.sh noisy-neighbor --noise-at 20 --threads 3` + `observer -i 500 --msg-layout net`, moves producer off the contended core, renices `backup-job` to `-20`, waits for Fix tap or `--auto` after 8 s, verifies before/after, and cleans up + undoes all fixes on Ctrl-C)
+  - `sudo tools/demo.sh [--auto] [--push [TOPIC]] [--no-push] [--web PORT] [--audience trader|ops|dev] [--noise-threads N]` (live stage demo: builds Bazel targets, runs `scenario.sh noisy-neighbor --noise-at 20 --threads 1` + `observer -i 500 --msg-layout net`, moves producer off the contended core, renices `backup-job` to `-20`, waits for Fix tap or `--auto` after 8 s, verifies before/after, and cleans up + undoes all fixes on Ctrl-C)
 - **Input:** C1 observer stream (live `observer` or `--fixture PATH`), interactive actions from projector page (`POST /action`) or ntfy replies (`listen_replies()`), or `--auto` timer (`--auto-delay SEC`).
 - **Output:** Real output (`tools/demo.sh --fixtures --auto --pace 0.01`):
   ```text

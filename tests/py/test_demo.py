@@ -421,6 +421,47 @@ class DemoTest(unittest.TestCase):
         self.assertIn("--auto", text)
         self.assertIn("wi-fi", text)
 
+    def test_cpu_contention_attributes_culprit_when_slice_history_truncated(self) -> None:
+        from pitwall.baseline import RobustBaseline
+        from pitwall.detectors.cpu_contention import detect
+        from pitwall.engine import EngineContext
+        from pitwall.model import Sample
+        from pitwall.reader import read_file
+        from pitwall.window import PidWindow
+
+        calm_samples = [
+            r for r in read_file(ROOT / "tests" / "fixtures" / "samples" / "calm.jsonl") if isinstance(r, Sample)
+        ]
+        baseline = RobustBaseline()
+        win = PidWindow(4242)
+        for s in calm_samples[:40]:
+            win.append(s)
+            baseline.update(s)
+
+        # Simulate long waits (>16 BPF slices) where wait_culprits captures only the tail (~40ms of 480ms),
+        # but 100% of captured wait belongs to backup-job.
+        base_dict = dict(calm_samples[0].raw)
+        for i in range(3):
+            row = dict(base_dict)
+            row["timestamp"] = 1765300100 + i
+            row["ts_ms"] = (1765300100 + i) * 1000
+            row["runnable_delay_ms"] = 480.0
+            row["off_cpu_runnable_ms"] = 480.0
+            row["wait_culprits"] = [{"pid": 858448, "comm": "backup-job", "cpu": 15, "wait_ms": 40.0}]
+            row["msg"] = {"count": 1000, "p50_us": 2000, "p99_us": 5000, "max_us": 8000, "stale_ratio": 0.5}
+            s = Sample.from_dict(row)
+            win.append(s)
+            baseline.update(s)
+
+        findings = detect(win, baseline, EngineContext())
+        self.assertEqual(len(findings), 1)
+        f = findings[0]
+        self.assertIsNotNone(f.culprit)
+        assert f.culprit is not None
+        self.assertEqual(f.culprit.comm, "backup-job")
+        self.assertEqual(f.fix.action, "pin_cpu")
+        self.assertGreaterEqual(f.confidence, 0.7)
+
 
 if __name__ == "__main__":
     unittest.main()

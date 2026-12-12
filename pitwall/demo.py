@@ -77,6 +77,7 @@ class DemoConfig:
     audience: str = "trader"
     duration_s: int = DEFAULT_DURATION_S
     noise_at_s: int = DEFAULT_NOISE_AT_S
+    noise_threads: int = 1
     interval_ms: int = DEFAULT_INTERVAL_MS
     cpu: int | None = None
     ipc: str = "net"
@@ -648,7 +649,7 @@ def _run_live_demo(
         "--ipc",
         cfg.ipc,
         "--threads",
-        "3",
+        str(cfg.noise_threads),
     ]
     if cfg.cpu is not None:
         sc_args.extend(["--cpu", str(cfg.cpu)])

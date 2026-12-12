@@ -95,6 +95,13 @@ def detect(window: PidWindow, baseline: Baseline, ctx: object) -> list[Finding]:
     top_pid, top_wait = min(wait_by_pid.items(), key=lambda kv: (-kv[1], kv[0]))
     top_comm = comm_by_pid[top_pid]
     share = top_wait / total_runnable_ms
+    total_attributed = sum(wait_by_pid.values())
+    attr_share = top_wait / total_attributed if total_attributed > 0.0 else 0.0
+    # Long waits (>16 slices) overflow the BPF slice history; attribute if one culprit owns >=80% of captured wait.
+    truncated_dominant = (
+        share < DOMINANT_SHARE and total_attributed >= 5.0 and attr_share >= HIGH_CONFIDENCE_SHARE
+    )
+    effective_share = attr_share if truncated_dominant else share
 
     latest = recent[-1]
     latest_delay = float(delay_vals[-1])  # type: ignore[arg-type]
@@ -110,7 +117,7 @@ def detect(window: PidWindow, baseline: Baseline, ctx: object) -> list[Finding]:
         return []
 
     culprit: Culprit | None
-    if share >= DOMINANT_SHARE and top_pid == window.pid:
+    if effective_share >= DOMINANT_SHARE and top_pid == window.pid:
         culprit = None
         summary = f"self-contention: {latest_delay:.1f} ms/s runnable delay across target threads"
         fix = Fix(
@@ -120,8 +127,12 @@ def detect(window: PidWindow, baseline: Baseline, ctx: object) -> list[Finding]:
             reversible=True,
             description="reduce thread count or pin busy worker threads to separate CPUs",
         )
-        confidence = CONFIDENCE_HIGH if share >= HIGH_CONFIDENCE_SHARE else CONFIDENCE_MEDIUM
-    elif share >= DOMINANT_SHARE:
+        confidence = (
+            CONFIDENCE_HIGH
+            if not truncated_dominant and share >= HIGH_CONFIDENCE_SHARE
+            else CONFIDENCE_MEDIUM
+        )
+    elif effective_share >= DOMINANT_SHARE:
         culprit = Culprit(pid=top_pid, comm=top_comm)
         avoid = sorted(cpus_by_pid.get(top_pid, set()))
         ncpus = int(getattr(ctx, "ncpus", None) or os.cpu_count() or 1)
@@ -148,7 +159,11 @@ def detect(window: PidWindow, baseline: Baseline, ctx: object) -> list[Finding]:
                 reversible=True,
                 description=f"renice culprit {top_comm} (pid {top_pid}) to +{CULPRIT_RENICE}",
             )
-        confidence = CONFIDENCE_HIGH if share >= HIGH_CONFIDENCE_SHARE else CONFIDENCE_MEDIUM
+        confidence = (
+            CONFIDENCE_HIGH
+            if not truncated_dominant and share >= HIGH_CONFIDENCE_SHARE
+            else CONFIDENCE_MEDIUM
+        )
     else:
         culprit = None
         summary = f"runnable {latest_delay:.1f} ms/s across {len(wait_by_pid)} competing processes (CPU oversubscribed)"
