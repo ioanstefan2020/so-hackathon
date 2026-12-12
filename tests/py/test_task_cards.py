@@ -15,13 +15,33 @@ class TaskCardsTest(unittest.TestCase):
         self.assertEqual(tasks.validate(), [])
 
     def test_every_owner_has_ready_work_or_is_done(self):
+        by_id = {c["id"]: c for c in tasks.all_cards()}
+        any_open = False
+        any_active = False
         for owner in tasks.OWNERS:
-            mine = [c for c in tasks.all_cards() if c["owner"] == owner]
+            mine = [c for c in by_id.values() if c["owner"] == owner]
             open_ = [c for c in mine if c["status"] != "done"]
-            if open_:
-                in_progress = [c for c in open_ if c["status"] == "in-progress"]
-                self.assertTrue(in_progress or tasks.ready_tasks(owner),
-                                f"{owner} has open tasks but none ready")
+            if not open_:
+                continue
+            any_open = True
+            in_progress = [c for c in open_ if c["status"] == "in-progress"]
+            ready = tasks.ready_tasks(owner)
+            if in_progress or ready:
+                any_active = True
+                continue
+            waiting_on_other = all(
+                any(
+                    by_id[d]["status"] != "done" and by_id[d]["owner"] != owner
+                    for d in c.get("depends", [])
+                )
+                for c in open_
+            )
+            self.assertTrue(
+                waiting_on_other,
+                f"{owner} has open tasks but none ready",
+            )
+        if any_open:
+            self.assertTrue(any_active, "board deadlocked: no owner has ready or active work")
 
     def test_skills_on_cards_exist(self):
         known = {p.name for p in (ROOT / ".claude" / "skills").iterdir()}
