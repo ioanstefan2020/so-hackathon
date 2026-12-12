@@ -20,6 +20,7 @@ from pitwall.channels.ntfy import (
 )
 from pitwall.channels.terminal import write_card
 from pitwall.engine import Engine, EngineContext, diagnose_file, findings_to_dicts
+from pitwall.fixer import DEFAULT_JOURNAL_PATH, apply as apply_fix, plan as plan_fix, undo as undo_fix, undo_all as undo_all_fixes
 from pitwall.model import Sample
 from pitwall.narrator import explain_why, narrate
 from pitwall.reader import ReaderStats, iter_records, read_observer
@@ -71,8 +72,18 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     setup_push.add_argument("--new", action="store_true", help="generate a fresh random topic")
 
-    fix = sub.add_parser("fix", help="apply or undo a fix (coming in D4.1)")
-    fix.add_argument("rest", nargs=argparse.REMAINDER)
+    fix = sub.add_parser("fix", help="apply or undo a fix (contract C4)")
+    fix_sub = fix.add_subparsers(dest="fix_command", required=True)
+    fix_apply = fix_sub.add_parser("apply", help="apply a finding's proposed fix")
+    fix_apply.add_argument("finding", help="path to C2 finding JSON file")
+    fix_apply.add_argument("--dry-run", action="store_true", help="validate and plan without modifying the system")
+    fix_apply.add_argument("--journal", type=Path, default=DEFAULT_JOURNAL_PATH, help="path to actions journal")
+
+    fix_undo = fix_sub.add_parser("undo", help="undo one applied fix by token, or --all")
+    fix_undo_group = fix_undo.add_mutually_exclusive_group(required=True)
+    fix_undo_group.add_argument("token", nargs="?", help="undo token returned by apply")
+    fix_undo_group.add_argument("--all", action="store_true", help="undo all active fixes in reverse order")
+    fix_undo.add_argument("--journal", type=Path, default=DEFAULT_JOURNAL_PATH, help="path to actions journal")
 
     demo = sub.add_parser("demo", help="run the stage demo (coming in I5.3)")
     demo.add_argument("rest", nargs=argparse.REMAINDER)
@@ -199,6 +210,35 @@ def _cmd_watch(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_fix(args: argparse.Namespace) -> int:
+    if args.fix_command == "apply":
+        path = Path(args.finding)
+        if not path.is_file():
+            print(f"error: finding file not found: {path}", file=sys.stderr)
+            return 2
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"error: cannot read finding '{path}': {exc}", file=sys.stderr)
+            return 2
+        if not isinstance(data, dict):
+            print(f"error: finding '{path}' must be a JSON object", file=sys.stderr)
+            return 2
+        res = apply_fix(plan_fix(data), dry_run=args.dry_run, journal_path=args.journal)
+        print(json.dumps(res.to_dict(), indent=2))
+        return 0 if res.status in ("planned", "applied", "undone") else 3
+
+    if args.fix_command == "undo":
+        if args.all:
+            results = undo_all_fixes(journal_path=args.journal)
+            print(json.dumps([r.to_dict() for r in results], indent=2))
+            return 3 if any(r.status == "failed" for r in results) else 0
+        res = undo_fix(args.token, journal_path=args.journal)
+        print(json.dumps(res.to_dict(), indent=2))
+        return 0 if res.status == "undone" else 3
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -214,8 +254,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "setup-push":
         return _cmd_setup_push(args)
     if args.command == "fix":
-        print("pitwall fix: coming in D4.1")
-        return 0
+        return _cmd_fix(args)
     if args.command == "demo":
         print("pitwall demo: coming in I5.3")
         return 0
