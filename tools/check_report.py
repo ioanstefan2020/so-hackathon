@@ -14,20 +14,23 @@ if str(_TOOLS_DIR) not in sys.path:
 
 import tasks  # noqa: E402
 
-_RESULTS_REF_RE = re.compile(r"\b(results/[A-Za-z0-9_.-]+)")
-_IMG_REF_RE = re.compile(r"\b(docs/img/[A-Za-z0-9_.-]+)")
+_RESULTS_REF_RE = re.compile(r"\b(results/[A-Za-z0-9_.*?-]+)")
+_IMG_REF_RE = re.compile(r"\b(docs/img/[A-Za-z0-9_.*?-]+)")
 _TODO_RE = re.compile(r"(?<![A-Za-z0-9])TODO(?![A-Za-z0-9])", re.IGNORECASE)
 _HEADING_RE = re.compile(r"^#{1,6}\s+(.+)$", re.MULTILINE)
 
 
 def _done_bonus_task_ids(root: Path) -> list[str]:
     """Return IDs of done tasks whose card requires a REPORT.md bonus section."""
+    tasks_dir = root / "tasks"
+    if not tasks_dir.is_dir():
+        return []
     ids: list[str] = []
-    for card in tasks.all_cards():
-        if card.get("status") != "done":
+    for card_path in sorted(tasks_dir.glob("*.md")):
+        if card_path.name.startswith("_"):
             continue
-        card_path = root / "tasks" / f"{card['id']}.md"
-        if not card_path.is_file():
+        card = tasks.load(card_path)
+        if card.get("status") != "done":
             continue
         body = card_path.read_text(encoding="utf-8")
         if re.search(
@@ -53,7 +56,9 @@ def check_report(report_path: Path, *, root: Path | None = None) -> list[str]:
 
     seen_results: set[str] = set()
     for m in _RESULTS_REF_RE.finditer(text):
-        rel = m.group(1)
+        rel = m.group(1).rstrip(".")
+        if rel == "results/" or any(ch in rel for ch in "*?["):
+            continue
         if rel in seen_results:
             continue
         seen_results.add(rel)
@@ -62,7 +67,9 @@ def check_report(report_path: Path, *, root: Path | None = None) -> list[str]:
 
     seen_imgs: set[str] = set()
     for m in _IMG_REF_RE.finditer(text):
-        rel = m.group(1)
+        rel = m.group(1).rstrip(".")
+        if rel == "docs/img/" or any(ch in rel for ch in "*?["):
+            continue
         if rel in seen_imgs:
             continue
         seen_imgs.add(rel)

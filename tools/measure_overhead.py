@@ -83,10 +83,10 @@ def _parse_observer_stats(jsonl_path: Path) -> tuple[float | None, str]:
 
 
 def _parse_bpftrace_stats(stdout_text: str) -> str:
-    m = re.search(r"@recv_us:\s*count\s+(\d+),\s+average\s+(\d+)", stdout_text)
+    m = re.search(r"@recv_us:\s*count\s+(\d+),\s+(?:average|avg)\s+(\d+)", stdout_text)
     if m:
         return f"{m.group(2)} µs/call ({m.group(1)} calls)"
-    m2 = re.search(r"@dur_us:\s*count\s+(\d+),\s+average\s+(\d+)", stdout_text)
+    m2 = re.search(r"@dur_us:\s*count\s+(\d+),\s+(?:average|avg)\s+(\d+)", stdout_text)
     if m2:
         return f"{m2.group(2)} µs/call ({m2.group(1)} calls)"
     return "n/a"
@@ -108,68 +108,75 @@ def run_mode(mode: str, *, rate: int, duration: int) -> dict[str, str]:
         prod_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
     )
     tmp_file: Path | None = None
+    err_file: Path | None = None
     try:
         _wait_for_port_12026()
+        with tempfile.NamedTemporaryFile(suffix=".err", delete=False) as ef:
+            err_file = Path(ef.name)
         t0 = time.monotonic()
 
-        if mode == "none":
-            proc = subprocess.Popen(
-                [str(CONSUMER)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-            )
-            _, status, ru = os.wait4(proc.pid, 0)
-            wall = time.monotonic() - t0
-            total_cpu_ms = (ru.ru_utime + ru.ru_stime) * 1000.0
-            detail = "no syscall tracing"
-            cons_cpu_ms = total_cpu_ms
-            tracer_cpu_ms = 0.0
-        elif mode == "strace":
-            with tempfile.NamedTemporaryFile(suffix=".strace", delete=False) as tf:
-                tmp_file = Path(tf.name)
-            proc = subprocess.Popen(
-                ["strace", "-c", "-o", str(tmp_file), str(CONSUMER)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            _, status, ru = os.wait4(proc.pid, 0)
-            wall = time.monotonic() - t0
-            stderr_text = tmp_file.read_text(encoding="utf-8", errors="replace")
-            total_cpu_ms = (ru.ru_utime + ru.ru_stime) * 1000.0
-            cons_cpu_ms = total_cpu_ms
-            tracer_cpu_ms = 0.0
-            detail = _parse_strace_recv_us(stderr_text)
-        elif mode == "observer":
-            with tempfile.NamedTemporaryFile(suffix=".jsonl", delete=False) as tf:
-                tmp_file = Path(tf.name)
-            proc = subprocess.Popen(
-                [str(OBSERVER), "-i", "1000", "-o", str(tmp_file), "--", str(CONSUMER)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            _, status, ru = os.wait4(proc.pid, 0)
-            wall = time.monotonic() - t0
-            total_cpu_ms = (ru.ru_utime + ru.ru_stime) * 1000.0
-            obs_cons_cpu, detail = _parse_observer_stats(tmp_file)
-            cons_cpu_ms = obs_cons_cpu if obs_cons_cpu is not None else total_cpu_ms
-            tracer_cpu_ms = max(0.0, total_cpu_ms - cons_cpu_ms)
-        elif mode == "bpftrace":
-            with tempfile.NamedTemporaryFile(suffix=".bt", delete=False) as tf:
-                tmp_file = Path(tf.name)
-            proc = subprocess.Popen(
-                ["bpftrace", "-q", "-o", str(tmp_file), "-e", _BPFTRACE_PROG, "-c", str(CONSUMER)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            _, status, ru = os.wait4(proc.pid, 0)
-            wall = time.monotonic() - t0
-            out_text = tmp_file.read_text(encoding="utf-8", errors="replace")
-            total_cpu_ms = (ru.ru_utime + ru.ru_stime) * 1000.0
-            cons_cpu_ms = total_cpu_ms
-            tracer_cpu_ms = 0.0
-            detail = _parse_bpftrace_stats(out_text)
-        else:
-            raise ValueError(f"unknown mode: {mode}")
+        with open(err_file, "wb") as err_fh:
+            if mode == "none":
+                proc = subprocess.Popen(
+                    [str(CONSUMER)], stdout=subprocess.DEVNULL, stderr=err_fh
+                )
+                _, status, ru = os.wait4(proc.pid, 0)
+                wall = time.monotonic() - t0
+                total_cpu_ms = (ru.ru_utime + ru.ru_stime) * 1000.0
+                detail = "no syscall tracing"
+                cons_cpu_ms = total_cpu_ms
+                tracer_cpu_ms = 0.0
+            elif mode == "strace":
+                with tempfile.NamedTemporaryFile(suffix=".strace", delete=False) as tf:
+                    tmp_file = Path(tf.name)
+                proc = subprocess.Popen(
+                    ["strace", "-c", "-o", str(tmp_file), str(CONSUMER)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=err_fh,
+                )
+                _, status, ru = os.wait4(proc.pid, 0)
+                wall = time.monotonic() - t0
+                stderr_text = tmp_file.read_text(encoding="utf-8", errors="replace")
+                total_cpu_ms = (ru.ru_utime + ru.ru_stime) * 1000.0
+                cons_cpu_ms = total_cpu_ms
+                tracer_cpu_ms = 0.0
+                detail = _parse_strace_recv_us(stderr_text)
+            elif mode == "observer":
+                with tempfile.NamedTemporaryFile(suffix=".jsonl", delete=False) as tf:
+                    tmp_file = Path(tf.name)
+                proc = subprocess.Popen(
+                    [str(OBSERVER), "-i", "1000", "-o", str(tmp_file), "--", str(CONSUMER)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=err_fh,
+                )
+                _, status, ru = os.wait4(proc.pid, 0)
+                wall = time.monotonic() - t0
+                total_cpu_ms = (ru.ru_utime + ru.ru_stime) * 1000.0
+                obs_cons_cpu, detail = _parse_observer_stats(tmp_file)
+                cons_cpu_ms = obs_cons_cpu if obs_cons_cpu is not None else total_cpu_ms
+                tracer_cpu_ms = max(0.0, total_cpu_ms - cons_cpu_ms)
+            elif mode == "bpftrace":
+                with tempfile.NamedTemporaryFile(suffix=".bt", delete=False) as tf:
+                    tmp_file = Path(tf.name)
+                proc = subprocess.Popen(
+                    ["bpftrace", "-q", "-o", str(tmp_file), "-e", _BPFTRACE_PROG, "-c", str(CONSUMER)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=err_fh,
+                )
+                _, status, ru = os.wait4(proc.pid, 0)
+                wall = time.monotonic() - t0
+                out_text = tmp_file.read_text(encoding="utf-8", errors="replace")
+                total_cpu_ms = (ru.ru_utime + ru.ru_stime) * 1000.0
+                cons_cpu_ms = total_cpu_ms
+                tracer_cpu_ms = 0.0
+                detail = _parse_bpftrace_stats(out_text)
+            else:
+                raise ValueError(f"unknown mode: {mode}")
 
         rc = os.waitstatus_to_exitcode(status)
+        if rc != 0:
+            err_tail = err_file.read_text(encoding="utf-8", errors="replace").strip()[-300:]
+            raise RuntimeError(f"mode {mode!r} failed with exit code {rc}: {err_tail}")
         p_out, _ = prod.communicate(timeout=10)
         sent_rate = f"{rate}/s"
         try:
@@ -195,6 +202,8 @@ def run_mode(mode: str, *, rate: int, duration: int) -> dict[str, str]:
             prod.wait(timeout=2)
         if tmp_file is not None and tmp_file.exists():
             tmp_file.unlink()
+        if err_file is not None and err_file.exists():
+            err_file.unlink()
 
 
 def main(argv: list[str] | None = None) -> int:

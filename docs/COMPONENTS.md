@@ -422,6 +422,16 @@ Status legend: ✅ done · 🚧 in progress · ⬜ not started
 - **Limits:** Structured `<workload>-<ipc>-<role>` files use the `consumer` role (falling back to `producer`) for per-IPC comparisons; unpopulated `msg` fields render `"no data"` in the `msg p99` panel until D2.5 results are collected.
 - **Tests:** `tools/test.sh tests/py/test_plots.py` (no root).
 
+## report checker & overhead benchmark (D5.1): ✅
+- **What:** `tools/check_report.py` validates `REPORT.md` completeness (no `TODO`, every referenced `results/` and `docs/img/` file exists, every done bonus task has a matching heading); `tools/measure_overhead.py` benchmarks `md-net-consumer` at a paced rate across `none`, `strace -c`, `observer`, and `bpftrace`.
+- **Run:**
+  - `python3 tools/check_report.py [REPORT.md]`
+  - `sudo python3 tools/measure_overhead.py [--rate 20000] [--duration 3]` (non-root runs `none` and `strace` only)
+- **Input:** `REPORT.md` + `tasks/*.md` + `results/` + `docs/img/` for `check_report.py`; `bazel-bin/feed/feed-net-producer`, `bazel-bin/market-data/md-net-consumer`, and `bazel-bin/observer/observer` for `measure_overhead.py`.
+- **Output:** Exit 0 (`OK: ...`) or exit 1 with error lines on stderr for `check_report.py`; a Markdown comparison table (`wall (s)`, `consumer+tracer CPU (ms)`, `CPU %`, `throughput`, `recvfrom / syscall latency`) for `measure_overhead.py`.
+- **Limits:** `measure_overhead.py` requires root for `observer` and `bpftrace` modes and raises `RuntimeError` if a traced run exits non-zero; `none`/`strace`/`bpftrace` run `md-net-consumer` as the invoking user (root under `sudo`), while `feed-net-producer` and `observer --` drop to `$SUDO_USER`.
+- **Tests:** `tools/test.sh tests/py/test_report.py` (no root).
+
 ## pitwall agent skill (I5.2): ⬜
 
 ## demo (I5.3): ⬜

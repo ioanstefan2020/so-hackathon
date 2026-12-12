@@ -77,6 +77,9 @@ def run_msg_scenario(name, ipc, observe_s, noise_at=2, msg_layout=None):
         noise, noise_ms = None, None
         if name != "calm":
             noise = json.loads(sc.stdout.readline())
+            if (os.cpu_count() or 1) > 1:
+                other_cpu = 0 if info["cpu"] != 0 else 1
+                os.sched_setaffinity(info["producer"], {other_cpu})
             os.setpriority(os.PRIO_PROCESS, noise["noise"], -20)
             noise_ms = time.time() * 1000
         out, err = obs.communicate(timeout=observe_s + 30)

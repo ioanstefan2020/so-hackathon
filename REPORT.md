@@ -32,11 +32,11 @@ Generated via `python3 tools/summarize_results.py results/*.json`:
 The answer depends on whether the workload sends **one syscall per message** or **batches**, and on **who wakes whom** in shared memory:
 
 1. **In the unpaced `cpu-intensive` workload, `net` makes the most system calls by far** (`1,918.6 syscalls/s` consumer, `2,346.8 syscalls/s` producer in [results/cpu-intensive-net-consumer.json](results/cpu-intensive-net-consumer.json) and [results/cpu-intensive-net-producer.json](results/cpu-intensive-net-producer.json)), while `unix` makes almost none (`1.7/s` consumer, `0.0/s` producer) and `shm` makes `0.0/s`.
-   - **`net-sock`** sends and receives each 4-byte Collatz value one at a time via `send_all` (`sendto`) and `recv_all` (`recvfrom`) inside the 50,000-item loop, so `syscalls_top` is >99% `sendto`/`recvfrom`.
-   - **`unix-sock`** computes all 50,000 values into an `iovec[50000]` array first, then transfers the entire batch in a single `writev` / `readv` (`readv: 9` total over 9 s in [results/cpu-intensive-unix-consumer.json](results/cpu-intensive-unix-consumer.json)).
-   - **`shm`** maps shared memory once and spins in user space (`0.0 syscalls/s`).
+   - **`net-sock`** sends and receives each 4-byte Collatz value one at a time via `send_all` (`sendto`) and `recv_all` (`recvfrom`) inside the 10,000-item loop (`MAX_VALUES_PRODUCED = 10000`), so `syscalls_top` is >99% `sendto`/`recvfrom`.
+   - **`unix-sock`** computes all 10,000 values into an `iovec[10000]` array first, then transfers them in chunks of up to `IOV_BATCH_LIMIT = 1024` iovecs per `writev` / `readv` (~10 syscalls total; `readv: 9` across the 9 full samples in [results/cpu-intensive-unix-consumer.json](results/cpu-intensive-unix-consumer.json)).
+   - **`shm`** uses `MAX_VALUES_PRODUCED = 50000` (with `COLLATZ_BATCH = 5000` vs. `3000` on sockets), maps shared memory once, and spins in user space (`0.0 syscalls/s`).
 
-2. **In the paced `feed` workload (1,000 messages/s, identical 40-byte `PacketData` messages, no batching), `shm` actually makes *more* syscalls than either socket variant**: `2,024.4 syscalls/s` for the consumer ([results/feed-shm-consumer.json](results/feed-shm-consumer.json)) vs. `1,033.7/s` for `net` ([results/feed-net-consumer.json](results/feed-net-consumer.json)) and `1,033.5/s` for `unix` ([results/feed-unix-consumer.json](results/feed-unix-consumer.json)).
+2. **In the paced `feed` workload (1,000 messages/s, packed 27-byte (`net`) / 32-byte (`unix`, `shm`) `PacketData` messages, no batching), `shm` actually makes *more* syscalls than either socket variant**: `2,024.4 syscalls/s` for the consumer ([results/feed-shm-consumer.json](results/feed-shm-consumer.json)) vs. `1,033.7/s` for `net` ([results/feed-net-consumer.json](results/feed-net-consumer.json)) and `1,033.5/s` for `unix` ([results/feed-unix-consumer.json](results/feed-unix-consumer.json)).
    - Socket consumers only execute ~1 `recvfrom` per incoming message (`6,005` calls over 6 s), whereas the `shm` consumer uses a process-shared mutex + condition variable (`pthread_cond_wait` + `pthread_cond_signal`), issuing ~2 `futex` syscalls per message (`11,812` `futex` calls over 6 s: one `FUTEX_WAIT` to sleep until the buffer is non-empty, plus one `FUTEX_WAKE` to notify the producer).
    - Producers show ~2,020 syscalls/s in all three `feed` variants because each paced iteration does one `clock_nanosleep` plus one `sendto` (sockets) or `futex` (`shm`).
 
@@ -122,11 +122,11 @@ The syscall duration histogram shifts dramatically from **left-skewed (`<10 µs`
    - In `cpu-intensive-shm` and `cpu-intensive-unix-producer`, syscalls drop to `0.0/s` during the Collatz loops (`100%` user-space compute).
 
 2. **`io-intensive` (disk-flush bound, `SYNC_INTERVAL = 1`):**
-   - Both `io-intensive/*/consumer.c` files call `write()` followed immediately by `fsync(out_fd)` on **every single message**.
+   - All three `io-intensive/*/consumer.c` files call `write()` followed immediately by `fsync(out_fd)` on **every single message**.
    - In [results/io-intensive-net-consumer.json](results/io-intensive-net-consumer.json), [results/io-intensive-shm-consumer.json](results/io-intensive-shm-consumer.json), and [results/io-intensive-unix-consumer.json](results/io-intensive-unix-consumer.json), syscalls split into three almost equal thirds (~150/s each):
      - **Fast calls (`33%–35%` in `<10 µs`, `31%–34%` in `<100 µs`):** `recvfrom`/`futex` (~5 µs) and buffered page-cache `write()` (~25 µs).
      - **Slow disk flushes (`32.1%–32.9%` in `1–10 ms`, `0.4%–1.1%` in `≥10 ms`):** `fsync()` forces dirty page-cache blocks and journal metadata out to persistent storage, blocking the thread (`981 ms/s` `off_cpu_blocked_ms`, `~282–304` voluntary switches/s, `1.2%–1.3%` CPU). Over ~66–71 s, `fsync` accounts for **65.5–70.5 s** of total syscall duration while `write` takes only ~0.25 s.
-   - **Producer backpressure contrast:** in [results/io-intensive-net-producer.json](results/io-intensive-net-producer.json), the TCP send buffer absorbs all 10,000 ~40-byte updates (~400 KB) immediately so the producer exits inside 1 s, whereas in [results/io-intensive-unix-producer.json](results/io-intensive-unix-producer.json) the smaller `AF_UNIX` stream buffer fills and blocks `sendto` on the consumer's `fsync` pace (`66.5 s` in `sendto`, `0.5%` in `≥10 ms`, `99.1%` fast `<10 µs` sends before buffer fill).
+   - **Producer backpressure contrast:** in [results/io-intensive-net-producer.json](results/io-intensive-net-producer.json), the TCP send buffer absorbs all 10,000 27-byte updates (~270 KB) immediately so the producer exits inside 1 s, whereas in [results/io-intensive-unix-producer.json](results/io-intensive-unix-producer.json) the smaller `AF_UNIX` stream buffer fills and blocks `sendto` on the consumer's `fsync` pace (`66.5 s` in `sendto`, `0.5%` in `≥10 ms`, `99.1%` fast `<10 µs` sends before buffer fill).
 
 ---
 
@@ -167,7 +167,7 @@ Each bonus feature implemented beyond the 6 core TODOs is documented below (what
 - **How measured:** Slice-overlap math unit tests (`tests/c/test_culprits.c`), root scenario integration tests (`tests/integration/test_culprits.py` via `tools/scenario.sh noisy-neighbor`), and kernel 7.0 EEVDF priority experiments (`nice 0` → 0.7 ms/s vs. `nice -20` → 206 ms/s).
 - **Example output** (`tools/scenario.sh noisy-neighbor`, `md-net-consumer` on CPU 23):
   ```json
-  {"v":1,"timestamp":1797073607,"ts_ms":1797073607481,"event":"slow_wait","pid":175317,"tid":175317,"cpu":23,"wait_us":3356,"culprit":{"pid":175324,"comm":"backup-job"}}
+  {"v":1,"timestamp":1797073607,"ts_ms":1797073607375,"event":"slow_wait","pid":175317,"tid":175317,"cpu":23,"wait_us":3356,"culprit":{"pid":175324,"comm":"backup-job"}}
   ```
 - **What it shows:** Proves not only *that* a trading consumer waited for the CPU, but *which specific process* (`backup-job`, pid 175324) held CPU 23 during the stall—even when a short wakeup from `feed-net-producer` happened last.
 
@@ -178,9 +178,9 @@ Each bonus feature implemented beyond the 6 core TODOs is documented below (what
 
 ![Feed Scenario: msg p99 and Runnable Delay Over Time](docs/img/feed-scenario-latency.svg)
 
-### Pitwall product (`I3.1`, `I3.2`, `D3.1`, `D3.3`, `I4.1`, `I4.2`, `I4.3`)
-- **What:** End-to-end closed loop on top of the C1 observer stream: robust median/MAD baseline learner (`D3.1`), kernel pattern detectors (`I3.2` + `D3.2`), business cost & delay impact model (`D3.3`), calm audience-tailored narrator (`I4.1`), terminal cards + `ntfy` watch/phone push with Fix buttons (`I4.2`), and projector status page (`I4.3`).
-- **How measured:** Unit-tested across deterministic fixture streams in `tests/fixtures/samples/` (`test_engine_skeleton.py`, `test_detectors_simple.py`, `test_impact.py`, `test_narrator.py`, `test_channels.py`, `test_web.py`).
+### Pitwall product (`I3.1`, `I3.2`, `D3.1`, `D3.2`, `D3.3`, `D4.1`, `D4.2`, `I4.1`, `I4.2`, `I4.3`)
+- **What:** End-to-end closed loop on top of the C1 observer stream: robust median/MAD baseline learner (`D3.1`), kernel pattern detectors (`I3.2` + `D3.2`), business cost & delay impact model (`D3.3`), safe reversible remediation (`D4.1`: `pin_cpu`, `renice`, `cap_cpu`), before/after verification loop with auto-undo (`D4.2`), calm audience-tailored narrator (`I4.1`), terminal cards + `ntfy` watch/phone push with Fix buttons (`I4.2`), and projector status page (`I4.3`).
+- **How measured:** Unit-tested across deterministic fixture streams in `tests/fixtures/samples/` (`test_engine_skeleton.py`, `test_detectors_core.py`, `test_detectors_simple.py`, `test_impact.py`, `test_fixer.py`, `test_verify.py`, `test_narrator.py`, `test_channels.py`, `test_web.py`).
 - **What it shows:** Converts raw kernel counters into plain-language findings (`"Your price feed is 310 ms behind"`) with one-tap remediation and before/after proof.
 
 ---
@@ -199,7 +199,7 @@ Measured on this host by running `bazel-bin/feed/feed-net-producer --rate 20000 
 **What the overhead measurement shows:**
 - **CPU cost:** `observer` adds only **+87.8 ms** total CPU (`8.52%` → `10.86%`, **1.34×** baseline) across 60,000 syscalls, vs. `bpftrace` at `529.2 ms` (`14.33%`, including LLVM/BTF startup compilation of ~0.69 s wall time) and `strace -c` at **1,342.1 ms (`44.66%`, 5.24× baseline)**.
 - **Why `observer` beats `strace`:** `strace` uses `ptrace(PTRACE_SYSCALL)`, forcing two user/kernel/tracer context switches on every syscall (`60,000` `recvfrom` calls = `120,000` ptrace stops). `observer` and `bpftrace` stay in kernel eBPF per-CPU maps and only cross to user space once per 1,000 ms interval (`observer` pre-compiled with CO-RE/libbpf so startup takes ~0.16 s vs. `bpftrace`'s ~0.69 s).
-- **Throughput:** At 20,000 msg/s all four modes kept pace with the producer (`~20,000/s`), though `strace` already consumed nearly half of a CPU core (`44.66%`). Note that `strace -c` reports `6 µs/call` for in-kernel `recvfrom` excluding its own ptrace stop overhead, whereas `observer` measures full `sys_enter`→`sys_exit` duration (`48.8 µs/call`, which includes waiting up to one 50 µs pacing period when `recvfrom` arrives ahead of the producer).
+- **Throughput:** At 20,000 msg/s all four modes kept pace with the producer (`~20,000/s`), though `strace` already consumed nearly half of a CPU core (`44.66%`). Note that `strace -c` reports `6 µs/call` for in-kernel `recvfrom` excluding its own ptrace stop overhead, whereas `observer` measures full `sys_enter`→`sys_exit` duration (`48.8 µs/call`, which includes waiting up to one 50 µs pacing period when `recvfrom` arrives ahead of the producer). Because unmodified `md-net-consumer` does not log per-message latency and `D2.5` is still in progress, the table reports `recvfrom` syscall time alongside consumer+tracer CPU and throughput (`bpftrace` did not emit a parseable `recvfrom` average under `-q -o`).
 
 ---
 
