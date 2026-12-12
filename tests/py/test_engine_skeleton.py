@@ -194,7 +194,7 @@ class EngineSkeletonTest(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         data = json.loads(proc.stdout)
-        self.assertEqual(data, [])
+        self.assertEqual(data, {"status": "ok", "findings": [], "messages": []})
 
         missing = ROOT / "tests" / "fixtures" / "samples" / "does-not-exist.jsonl"
         proc2 = subprocess.run(

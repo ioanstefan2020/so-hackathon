@@ -5,13 +5,17 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
+from pitwall import impact
+from pitwall.baseline import Baseline, RobustBaseline
 from pitwall.channels.ntfy import (
     DEFAULT_SERVER,
     NtfyChannel,
@@ -21,7 +25,7 @@ from pitwall.channels.ntfy import (
 from pitwall.channels.terminal import write_card
 from pitwall.engine import Engine, EngineContext, diagnose_file, findings_to_dicts
 from pitwall.fixer import DEFAULT_JOURNAL_PATH, apply as apply_fix, plan as plan_fix, undo as undo_fix, undo_all as undo_all_fixes
-from pitwall.model import Sample
+from pitwall.model import Finding, Sample
 from pitwall.narrator import explain_why, narrate
 from pitwall.reader import ReaderStats, iter_records, read_observer
 from pitwall.web import StatusServer
@@ -42,6 +46,14 @@ def _build_parser() -> argparse.ArgumentParser:
     watch.add_argument("--pid", type=int, help="target pid to attach observer to")
     watch.add_argument("--observer", default="bazel-bin/observer/observer", help="observer binary")
     watch.add_argument("--audience", choices=("trader", "ops", "dev"), default="ops")
+    watch.add_argument("--json", action="store_true", help="print status, findings, and messages as JSON")
+    watch.add_argument(
+        "--duration",
+        type=float,
+        default=None,
+        metavar="SEC",
+        help="stop watching after SEC seconds",
+    )
     watch.add_argument(
         "--push",
         nargs="?",
@@ -90,6 +102,25 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _make_engine(*, baseline: Baseline | None = None, audience: str = "ops") -> Engine:
+    b = baseline if baseline is not None else RobustBaseline()
+    cfg = impact.load_config()
+    return Engine(
+        baseline=b,
+        impact_fn=impact.make_impact_fn(cfg),
+        ctx=EngineContext(),
+        audience=audience,
+    )
+
+
+def _build_report_json(findings: list[Finding], audience: str) -> dict[str, Any]:
+    return {
+        "status": "degraded" if findings else "ok",
+        "findings": findings_to_dicts(findings),
+        "messages": [narrate(f, audience=audience) for f in findings],
+    }
+
+
 def _cmd_diagnose(args: argparse.Namespace) -> int:
     path = Path(args.file)
     if not path.is_file():
@@ -97,13 +128,14 @@ def _cmd_diagnose(args: argparse.Namespace) -> int:
         return 2
     try:
         stats = ReaderStats()
-        findings = diagnose_file(path, stats=stats)
+        eng = _make_engine(baseline=RobustBaseline(), audience=args.audience)
+        findings = diagnose_file(path, engine=eng, stats=stats)
     except OSError as exc:
         print(f"error: cannot read '{path}': {exc}", file=sys.stderr)
         return 2
 
     if args.json:
-        print(json.dumps(findings_to_dicts(findings), indent=2))
+        print(json.dumps(_build_report_json(findings, args.audience), indent=2))
     elif not findings:
         print("All clear: no issues detected.")
     else:
@@ -163,9 +195,12 @@ def _emit_finding(
     audience: str,
     push: NtfyChannel | None,
     web: StatusServer | None = None,
+    *,
+    to_stdout: bool = True,
 ) -> None:
     msg = narrate(finding, audience=audience)
-    write_card(msg)
+    if to_stdout:
+        write_card(msg)
     if push is not None:
         push.send(msg)
     if web is not None:
@@ -173,40 +208,60 @@ def _emit_finding(
 
 
 def _cmd_watch(args: argparse.Namespace) -> int:
-    eng = Engine(ctx=EngineContext())
-    push = _make_push_channel(args)
+    if args.duration is not None and (not math.isfinite(args.duration) or args.duration <= 0):
+        print("error: --duration must be a positive number of seconds", file=sys.stderr)
+        return 1
 
     if args.stdin:
+        baseline: Baseline = RobustBaseline()
         records = iter_records(sys.stdin)
     else:
         cmd_tail = list(args.cmd)
         if cmd_tail and cmd_tail[0] == "--":
             cmd_tail = cmd_tail[1:]
+        obs_args = [args.observer]
+        if args.duration is not None:
+            obs_args.extend(["-d", str(max(1, int(math.ceil(args.duration))))])
         if args.pid is not None:
-            obs_cmd = [args.observer, str(args.pid)]
+            obs_cmd = [*obs_args, str(args.pid)]
         elif cmd_tail:
-            obs_cmd = [args.observer, "--", *cmd_tail]
+            obs_cmd = [*obs_args, "--", *cmd_tail]
         else:
             print("error: watch needs --stdin, --pid PID, or -- CMD", file=sys.stderr)
             return 1
+        baseline = RobustBaseline.from_file() or RobustBaseline()
         records = read_observer(obs_cmd)
+
+    eng = _make_engine(baseline=baseline, audience=args.audience)
+    push = _make_push_channel(args)
 
     web: StatusServer | None = None
     if args.web is not None:
         web = StatusServer(port=args.web).start()
         print(f"Pitwall status page: {web.url}/", file=sys.stderr, flush=True)
 
+    collected: list[Finding] = []
+    deadline = time.monotonic() + args.duration if args.duration is not None else None
     try:
         for rec in records:
             _record_web_sample(web, rec)
             for f in eng.process(rec):
-                _emit_finding(f, args.audience, push, web)
+                collected.append(f)
+                _emit_finding(f, args.audience, push, web, to_stdout=not args.json)
+            if deadline is not None and time.monotonic() >= deadline:
+                break
     except FileNotFoundError:
         print(f"error: observer binary not found: {args.observer}", file=sys.stderr)
         return 2
     finally:
+        close_fn = getattr(records, "close", None)
+        if callable(close_fn):
+            close_fn()
         if web is not None:
             web.stop()
+
+    if args.json:
+        print(json.dumps(_build_report_json(collected, args.audience), indent=2))
     return 0
 
 
