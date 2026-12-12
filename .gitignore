@@ -1,0 +1,9 @@
+# Bazel output symlinks
+/bazel-*
+
+# Files the workloads write while running
+updates.log
+
+# Local tooling output
+compile_commands.json
+.cache/
